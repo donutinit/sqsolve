@@ -104,6 +104,11 @@ schema or real data.
 
 ## 4. Fault and recovery tests
 
+Unlike shipped code, `_test.go`, `internal/testpg` and the scripts under `test/` may launch
+programs directly with an argument array and no passwords in arguments. A test may write a shell
+script to stand in for a program. Simulate `os.Process` when testing cancellation without a child
+process owned by the test. Never signal an unrelated process.
+
 The scenarios check the invariants that apply to each: the active library exists and opens; no
 `ok` backup was lost; no orphaned `.partial`, `__restore_*` or `sqsolve_verify_*` remain after the
 next start; the catalog matches the files. `make scenarios` had 66 checks at 1.2.2, all passing

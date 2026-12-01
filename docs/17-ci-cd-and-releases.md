@@ -127,6 +127,10 @@ vuln-binary BINARY=...`).
 
 ## 6. Releases
 
+Only the owner changes the visibility of the repository or its GHCR packages. A public image
+should have a public source repository so its AGPL source link is accessible. A normal push to
+`main` can update `edge` after CI; only a `vX.Y.Z` tag triggers a versioned release.
+
 - Registry: GHCR, `ghcr.io/donutinit/sqsolve`; there is no mirror. Release tags `X.Y.Z`, `X.Y`
   and `X` (the reference compose uses `X`, ADR 0027), plus `sha-<short commit>` for every
   published commit and `edge` for `main`; `latest` only points to the latest stable release, and

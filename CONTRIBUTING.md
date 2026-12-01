@@ -7,6 +7,11 @@ processes only from `internal/execx` in the code that ships, nothing destructive
 backup, secrets out of the logs) and the definition of done. They apply equally to people and to
 agents.
 
+Work on the issue or roadmap item the owner assigns, or on an explicit request. The known issues in
+[`docs/19-risks.md`](docs/19-risks.md#5-known-issues) and the items in the
+[roadmap](docs/20-roadmap.md) are references, not a queue to pick from. Remove an entry when the
+change resolves it.
+
 ## Environment
 
 - Current stable Go (see `go.mod`), `CGO_ENABLED=0`.
@@ -30,6 +35,12 @@ has two different messages. Grep for the code before you add one and take the ne
 First the test that pins the behavior, then the code. Every expected error has a test of its code
 and message. The affected documentation goes in the same change.
 
+The [PoC matrix](docs/02-proofs-of-concept.md) identifies which decisions each PoC blocks. Real
+Resolve was tested for [1.0](docs/acceptance/1.0.md), then for replace and revert in
+[1.2.2](docs/acceptance/1.2.2.md). A plan or automated test does not establish behavior outside
+those records. Confirm any new assumption with a PoC or a real Resolve acceptance test before
+building on it.
+
 ## Decisions
 
 If a decision recorded in `docs/adr` does not hold up, do not change it silently: write a new ADR
@@ -38,8 +49,8 @@ with status "Proposed" and propose it.
 ## Style
 
 Everything is in English, the only supported language: code identifiers and comments,
-documentation, interface and commit messages, with straight quotes and no dashes. No invented
-data: if a datum is missing, "To be confirmed". One-line commits, no trailers.
+documentation, interface, errors, logs and commit messages. Use straight quotes and no en or em
+dashes. No invented data: if a datum is missing, "To be confirmed". One-line commits, no trailers.
 
 ## Publishing a version
 
