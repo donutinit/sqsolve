@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs
       -ldflags "-w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
       -o /out/sqsolve ./cmd/sqsolve
 
-FROM postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+FROM postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 ARG VERSION=dev COMMIT=unknown
 LABEL org.opencontainers.image.title="sqsolve" \
       org.opencontainers.image.description="Free server for DaVinci Resolve project libraries" \
