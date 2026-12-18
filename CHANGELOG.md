@@ -5,7 +5,7 @@ from here (`.github/workflows/release.yml`).
 
 ## [Unreleased]
 
-## [1.3.0] To be confirmed
+## [1.3.0] 2026-12-18
 
 Stabilization release before maintenance mode. It enforces what 1.2.6 asked for after a replace
 or revert and fixes the known issues of 1.2.6 (K-03, K-12 to K-20).

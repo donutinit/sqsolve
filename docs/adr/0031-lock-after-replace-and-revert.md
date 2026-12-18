@@ -1,8 +1,8 @@
 # ADR 0031. A library stays locked after a replace or a revert until it is reopened
 
-**Status:** Proposed (2026-12-17). Changes the last step of ADR 0010 ("reopen") and the access
-a swap leaves under ADR 0024. Pending the owner's acceptance and the Resolve record of the 1.3.0
-acceptance.
+**Status:** Accepted (2026-12-18), Diego's decision, with the Resolve record of the 1.3.0
+acceptance (`docs/acceptance/1.3.0.md`). Proposed on 2026-12-17. Changes the last step of ADR 0010
+("reopen") and the access a swap leaves under ADR 0024.
 
 **Context.** Risk T-05: with a project left open, Resolve reconnects on its own after a restore
 by replacing or a revert and saves the edits it holds in memory into the restored library

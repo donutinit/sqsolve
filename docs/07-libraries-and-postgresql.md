@@ -129,7 +129,7 @@ and `LOGIN` decide who gets in). Revoked credentials never get `LOGIN` back. Eve
 fails before its point of no return is undone with it, and reconciliation applies it to every
 library at each start, so a cut never leaves a library shown as Active but locked.
 
-**Locked after a restore** (ADR 0031, Proposed). A restore by replacing or a revert sets the
+**Locked after a restore** (ADR 0031). A restore by replacing or a revert sets the
 library roles `NOLOGIN` before its renames and, once the swap is done, leaves the library in
 `maintenance` with a restore lock (`restore_lock_job`, `restore_lock_type`, `restore_lock_at`),
 shown as "Locked after restore", whatever its state was before. While the lock is on, every step

@@ -18,7 +18,7 @@ release is in `CHANGELOG.md` and the known issues of the current release are in 
 | 1.2.4 | 2026-11-13 | Fixes for the known issues of 1.2.3 and from the repository audit of 2026-11-12 |
 | 1.2.5 | 2026-11-13 | The rebuilt PostgreSQL 18.6 image (base of the sqsolve image and of the compose file) |
 | 1.2.6 | 2026-12-17 | Maintenance confirmation and restore guidance for Resolve Studio 21.2.2, PostgreSQL 18.7 and Go 1.27.5 security fixes |
-| 1.3.0 | To be confirmed | Stabilization before maintenance: the lock after a replace or revert (ADR 0031), the console sees running jobs (ADR 0032), and fixes for the known issues of 1.2.6 (`acceptance/1.3.0.md`) |
+| 1.3.0 | 2026-12-18 | Stabilization before maintenance: the lock after a replace or revert (ADR 0031), the console sees running jobs (ADR 0032), and fixes for the known issues of 1.2.6 (`acceptance/1.3.0.md`) |
 
 ## 2. Next
 

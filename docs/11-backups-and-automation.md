@@ -406,7 +406,7 @@ which is why the journal exists.
 Verified on 2026-10-19 (PoC-09, `docs/poc/poc-09-forced-disconnect.md`): with "terminate
 sessions", Resolve 21.1.1 reconnects on its own to the restored database and keeps saving the
 project it had in memory. That is why the guide asks to close the project before replacing and
-open it again only after the library is reopened. The lock after the swap (ADR 0031, Proposed,
+open it again only after the library is reopened. The lock after the swap (ADR 0031,
 `docs/19-risks.md` T-05) refuses that reconnection until an administrator reopens the library.
 Seen on 2026-12-17 (`docs/acceptance/1.3.0.md`, Resolve Studio 21.2.2 on macOS and Linux): a save
 during the lock returns success to the scripting API but fails ("not permitted to log in" in the

@@ -1,7 +1,7 @@
 # ADR 0032. A console process sees the jobs the server runs through a heartbeat
 
-**Status:** Proposed (2026-12-17). Replaces point 5 of ADR 0029; the definition of `jobs.Unique`
-(ADR 0028) does not change.
+**Status:** Accepted (2026-12-18), Diego's decision. Proposed on 2026-12-17. Replaces point 5 of
+ADR 0029; the definition of `jobs.Unique` (ADR 0028) does not change.
 
 **Context.** Known issue K-03: a console process (`sqsolve restore --replace`, `sqsolve
 backup`) runs no jobs, so it counted only queued jobs as holding a unique identity. A
