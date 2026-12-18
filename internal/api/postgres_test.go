@@ -365,8 +365,14 @@ func TestAPILibraryLifecycleWithPostgreSQL(t *testing.T) {
 	}
 	e.waitJob(t, rj.ID)
 	for _, en := range []struct{ target, action string }{{rn.Library.ID, "restore.new"}, {l.ID, "restore.replace"}} {
-		if !e.hasEntry(t, en.target, en.action, audit.OK) {
-			t.Errorf("no %s result: %+v", en.action, e.entries(t, en.target))
+		// The worker commits the final job state before recording its audit
+		// result. Wait for that second write before disabling the audit log.
+		deadline := time.Now().Add(5 * time.Second)
+		for !e.hasEntry(t, en.target, en.action, audit.OK) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no %s audit result for library %s", en.action, en.target)
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 
