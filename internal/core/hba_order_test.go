@@ -276,6 +276,9 @@ func TestNewLibraryWhoseAccessFails(t *testing.T) {
 	defer su.Close(context.WithoutCancel(ctx))
 	gone := func(t *testing.T, l *core.Library) {
 		t.Helper()
+		// The worker records the final state of the job before its audit
+		// result; wait for the worker to be done with both.
+		e.quiesce()
 		if got := seen(l.ID); len(got) != 1 || got[0] != string(core.StatePurged) {
 			t.Fatalf("states the catalog showed: %v", got)
 		}
