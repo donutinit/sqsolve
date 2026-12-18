@@ -234,6 +234,25 @@ func TestImportUploadNeedsTheBackupsVolume(t *testing.T) {
 	}
 }
 
+// Resolve Studio 21.2.2 can fail to save during maintenance and report
+// success after pg_restore errors. See docs/acceptance/resolve-21.2.2.md.
+func TestResolveSafetyWarnings(t *testing.T) {
+	a, srv, _ := jobsPanel(t)
+	l := fxLibrary(t, a, "apolo", core.StateActive)
+	bid := fxBackup(t, a, l.ID, core.BackupOK, core.VerifyL1OK, time.Now())
+	boss, _ := jobsLogin(t, srv, "boss", jobsAdminPass)
+	danger := boss.page("/libraries/" + l.ID + "?tab=danger")
+	if !strings.Contains(danger, "Save and close all projects on every workstation") ||
+		!strings.Contains(danger, "even if you leave sessions open") {
+		t.Error("maintenance must warn about failed saves with open sessions")
+	}
+	restore := boss.page("/backups/" + bid + "/restore")
+	if !strings.Contains(restore, "Resolve can report success despite permission errors") ||
+		!strings.Contains(restore, `href="/backups/`+bid+`/download"`) {
+		t.Error("the download must warn about restoring directly in Resolve")
+	}
+}
+
 // Restoring by replacing is refused to a role that only restores as a
 // copy, asks for the identifier and a library that can be replaced, and
 // queues its job with the "accepted" entry; a restore as a copy validates

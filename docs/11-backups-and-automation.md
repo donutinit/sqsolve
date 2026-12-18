@@ -5,7 +5,7 @@
 | Objective | Default value | Configurable |
 |---|---|---|
 | RPO (maximum loss) | Activity-based mode (the default): the check interval, 15 min by default, plus the duration of the backup; 24 h with the daily preset; 4 h with the "every 4 hours" presets (§10) | Yes, per library |
-| RTO (restoring a library) | Duration of `pg_restore` plus under 1 min of swap | No. Durations by size: to be confirmed (PoC-10 has not been run); in the 1.2.2 acceptance a replacement of a test library took 10 to 11 s (`docs/acceptance/1.2.2.md`) |
+| RTO (restoring a library) | Duration of `pg_restore` plus under 1 min of swap | No. Durations by size: to be confirmed (PoC-10 has only one small sample); in the 1.2.2 acceptance a replacement of a test library took 10 to 11 s (`docs/acceptance/1.2.2.md`) |
 | Verification | Level 1 on every backup; level 2 weekly on the newest verified backup of each library | No: the weekly schedule is fixed (§12); level 2 can also be run by hand on any backup |
 | Most recent verified backup | Never older than 48 h on active libraries (otherwise the `backup.stale` alert) | Yes |
 
@@ -103,7 +103,7 @@ same library never runs at the same time: the per-library lock keeps them apart 
    write would be counted in the mark, missing from the dump, and never backed up. Then
    `pg_dump --dbname=<slug> --format=custom --quote-all-identifiers --snapshot=<id>
    --lock-wait-timeout=60000 --file=<path>.partial` (60 s; default `pg_dump` compression, the
-   only one sqsolve uses: PoC-04 did not test compression). Credentials through a temporary 0600
+   only one sqsolve uses: [PoC-04](acceptance/resolve-21.2.2.md) also tried a separate zstd dump). Credentials through a temporary 0600
    `PGPASSFILE` in the container's `/tmp` (tmpfs), deleted when finished. While `pg_dump` runs,
    in the snapshot's transaction: `SELECT count(*)` for each `public` table listed in the
    catalog (sanitized identifiers; for libraries with more than 10 million estimated rows,
@@ -272,7 +272,7 @@ with the error of the lookup when the newest verified backup cannot be told.
 |---|---|---|
 | As a new library | None to the active one | Recover a project: open the copy in Resolve, export `.drp` and import it into the original |
 | Replace | Changes after the backup are lost (reversible for 7 days) | The active library is damaged or everything must go back |
-| Download | None | Restore the `pg_dump` archive with `pg_restore` somewhere else; whether Resolve's own Restore accepts it is not validated (PoC-04) |
+| Download | None | Restore the `pg_dump` archive with `pg_restore` somewhere else; Resolve on macOS reported success despite ownership errors (PoC-04). Use sqsolve for a new library |
 
 ### 7.2 Replacement by swap
 

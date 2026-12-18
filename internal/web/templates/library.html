@@ -260,8 +260,8 @@
   <h2>Danger zone</h2>
   {{if and ($p.Can "library.maintenance") (eq $l.State "active")}}
   <div class="dz-item">
-    <div><h3>Put in maintenance</h3><p>The library's users cannot open new connections. Open sessions keep working unless you close them. Backups, restores and delete keep working.</p></div>
-    <form method="post" action="/libraries/{{$id}}/maintenance" class="form">{{template "csrf" $csrf}}<input type="hidden" name="on" value="1">
+    <div><h3>Put in maintenance</h3><p><strong>Save and close all projects on every workstation first.</strong> Maintenance blocks new connections. Resolve may need one to save changes, even if you leave sessions open. Backups, restores and delete keep working.</p></div>
+    <form method="post" action="/libraries/{{$id}}/maintenance" class="form" data-confirm="Unsaved edits may be lost, even if sessions remain open. Have all editors saved and closed their projects?">{{template "csrf" $csrf}}<input type="hidden" name="on" value="1">
       <label class="check"><input type="checkbox" name="terminate"> Also close open sessions</label>
       <button type="submit" class="warn">Put in maintenance</button></form>
   </div>

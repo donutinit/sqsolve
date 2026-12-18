@@ -1,7 +1,7 @@
 # 19. Risks
 
 Probability (P) and impact (I): H high, M medium, L low. Reviewed with each release; this review
-is for 1.2.5 (2026-11-13).
+is for 1.2.6 (2026-12-17).
 
 ## 1. Technical and compatibility
 
@@ -12,7 +12,7 @@ is for 1.2.5 (2026-11-13).
 | T-03 | Resolve 20.3.x fails with PostgreSQL 18 | M | M | None in place: sqsolve ships PostgreSQL 18 only and 20.3.x has not been tested (PoC-02 not run for it) | PoC-02 |
 | T-04 | The `.resolvedbkey` format is closed or changes | H | L | sqsolve does not generate access keys; the panel gives the connection values to type in Resolve | PoC-05 |
 | T-05 | With a project left open, Resolve reconnects after a replace or revert and saves its pending changes into the restored library | M | H | Seen in PoC-09 and on screen in the 1.2.2 acceptance; the replace and revert pages always ask to close the project in Resolve on every workstation first; "as new" mode by default; the lock after a replacement is on the roadmap (`20-roadmap.md`) | PoC-09, `acceptance/1.2.2.md` |
-| T-06 | Libraries restored from the same backup get mixed up in Resolve (repeated internal identifiers) | L | M | PoC-04 step 3, partly done: Resolve opened a copy restored as new while the original stayed in its list; whether the original was left untouched was not checked. E2 is discarded | PoC-04 |
+| T-06 | Libraries restored from the same backup get mixed up in Resolve (repeated internal identifiers) | L | M | The 21.2.2 run checked that a project added to the copy stayed out of the original | PoC-04 |
 | T-07 | `pg_dump` blocks Resolve during schema changes | L | M | `--lock-wait-timeout`; scheduling outside working hours. The measurement of PoC-10 was not run | `log_lock_waits` |
 | T-08 | Docker hides the source IP and network rules are useless | M | M | PoC-08: on the LAN the workstation's IP is visible with Docker on TrueNAS; through TrueNAS's Tailscale app every connection arrives from the container's address (README, "Network rules"). Other VPNs untested | PoC-08 |
 | T-09 | A logic error in retention deletes needed backups | L | H | Pure function with property tests; `min_verified`; preview; two-phase deletion; pinning | Tests |
@@ -20,9 +20,14 @@ is for 1.2.5 (2026-11-13).
 | T-11 | Full disk on `pgdata` stops PostgreSQL | M | H | Alerts at 80 % and 90 %; every restore, test restore (L2), recreation and export checks the free space first and refuses without it | Space indicator |
 | T-12 | SQLite corruption | L | M | WAL, daily copies in `backups/_system`, catalog rebuild from manifests | Daily `PRAGMA integrity_check` |
 | T-13 | Collation changes with a new image | L | H | `builtin` provider (PoC-01 step 7) and collation version indicator | Collation indicator |
-| T-14 | Collaboration fails because of the workstations' network and the server gets the blame | H | L | Editors guide with ports. Collaboration between two workstations is not validated (PoC-07) and there is no `sqsolve-check` tool (`20-roadmap.md`) | User reports |
+| T-14 | Collaboration fails because of the workstations' network and the server gets the blame | H | L | Editors guide with ports. PoC-07 tested SSH forwards only and there is no `sqsolve-check` tool (`20-roadmap.md`) | User reports |
 | T-15 | Change in the official PostgreSQL image (paths, entrypoint), or an installation that stays on an old PostgreSQL minor because its copy of the compose file pins the digest | L | M | Pinned digest; Dependabot opens a weekly pull request for each new `postgres:18.x-trixie` (7-day cooldown) and the full CI, including the smoke test with the reference compose, runs on it; `make pg-image-check` keeps the `Dockerfile` and `deploy/compose.yaml` equal; the release notes give the new `image:` line and the user guide says to apply it | Dependabot pull request |
 | T-16 | A new version of Resolve changes the `.drp` or `.drx` format and the export produces files that import badly | M | M | Off by default; schema contract that turns it off by itself (`SQS-E001`); `SQS-E004` guards; per-version verification kit (`22` §6); "no guarantee" notice | New unregistered fingerprint |
+
+The [21.2.2 run](acceptance/resolve-21.2.2.md) also found two risks for editors.
+During maintenance a successful save call can be followed by missing changes. Close projects
+first, even when leaving sessions connected. Resolve's Restore may ignore ownership errors
+and report success. Restore copies with sqsolve.
 
 ## 2. Security
 
@@ -56,10 +61,10 @@ is for 1.2.5 (2026-11-13).
 
 ## 5. Known issues
 
-Behavior of 1.2.5 that is known to be wrong or weaker than it should be. None of them affects the
+Behavior of 1.2.6 that is known to be wrong or weaker than it should be. None of them affects the
 safety of backups, restores or recovery. Other documents cite them by ID.
 
-| ID | Behavior in 1.2.5 | Effect |
+| ID | Behavior in 1.2.6 | Effect |
 |---|---|---|
 | K-03 | From the console, a `sqsolve restore --replace` repeated while the server is already running the same replacement queues a second job: a console process does not see the jobs the server is running (ADR 0028, ADR 0029). Repeated while the first is still queued, and always in the panel and the API, the request returns the same job | The second replacement runs after the first and replaces its result |
 | K-12 | The purge of a library in the trash stops with `SQS-L046` at every pass and at every start while the library role owns a database that the purge does not drop: a `__trash` or `__prev` database that an interrupted `DROP DATABASE` left invalid, or an orphan `__prev` of a library in the trash. sqsolve never drops such a database on its own (`07-libraries-and-postgresql.md` §10) | A failed purge job each day, with its audit entries, until an administrator drops the database by hand |

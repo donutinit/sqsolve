@@ -618,3 +618,30 @@ func TestLibraryIsPreparedUntilItsCreationJobEnds(t *testing.T) {
 	tab("succeeded", hera, "", initialize)
 	tab("succeeded", eos, "", connect)
 }
+
+// Resolve can fail to save even when sessions stay open (Studio 21.2.2).
+func TestMaintenanceAsksEditorsToSaveAndClose(t *testing.T) {
+	a, srv, _ := jobsPanel(t)
+	boss, _ := jobsLogin(t, srv, "boss", jobsAdminPass)
+	form := func(slug string, state core.State) string {
+		t.Helper()
+		l := fxLibrary(t, a, slug, state)
+		base := "/libraries/" + l.ID
+		page := boss.page(base + "?tab=danger")
+		for _, part := range strings.Split(page, "<form ") {
+			tag, _, _ := strings.Cut(part, ">")
+			if strings.Contains(tag, `action="`+base+`/maintenance"`) {
+				return tag
+			}
+		}
+		t.Fatalf("missing maintenance form for %s", slug)
+		return ""
+	}
+	const confirm = `data-confirm="Unsaved edits may be lost, even if sessions remain open. Have all editors saved and closed their projects?"`
+	if !strings.Contains(form("apolo", core.StateActive), confirm) {
+		t.Error("entering maintenance must ask editors to save and close their projects")
+	}
+	if strings.Contains(form("zeus", core.StateMaintenance), "data-confirm") {
+		t.Error("reopening a library should not ask for confirmation")
+	}
+}

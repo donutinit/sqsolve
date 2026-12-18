@@ -6,7 +6,7 @@ A **sqsolve library** is the sum of:
 
 - a PostgreSQL database (the content belongs to Resolve and is opaque to sqsolve);
 - a PostgreSQL owner role that Resolve connects with;
-- optional per-person member roles (not validated with Resolve: PoC-01 step 5 was not run);
+- optional per-person member roles (tested on Linux with Studio 21.2.2);
 - network rules, backup policies and retention;
 - metadata in SQLite: display name, state, fingerprint, declared version, notes.
 
@@ -43,7 +43,7 @@ slug.
 | `postgres` | Superuser (created by the image) | All | Local socket only, SCRAM. Use: at every start `pg.Bootstrap` creates or repairs `sqsolve_admin` with it, and the doctor checks (`sqsolve doctor` and the Health page) test that it can connect; sqsolve uses it for nothing else |
 | `sqsolve_admin` | `LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS` | `pg_monitor`, `pg_signal_backend`, `pg_read_all_data`, `pg_use_reserved_connections` (§10); `EXECUTE` on `pg_reload_conf()` and `pg_hba_file_rules()` and `SELECT` on the `pg_hba_file_rules` view, granted by `pg.Bootstrap` at every start; member of every library role | Local socket only, SCRAM |
 | `<slug>` | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT`, configurable `CONNECTION LIMIT`; `CREATEDB` only during the initialization window | `CONNECT, TEMP` on its database; owner of the `public` schema and of the Resolve objects | Network, SCRAM, only to its database (and the `postgres` maintenance database while the setting that allows it is on, the default) |
-| `<slug>__<person>` | `LOGIN`, the rest same as `<slug>` | Member of `<slug>`; `ALTER ROLE ... IN DATABASE <slug> SET role = '<slug>'` so every new object ends up owned by the owner (implemented; not validated with Resolve, PoC-01 step 5 was not run) | Network, SCRAM, only to its library's database |
+| `<slug>__<person>` | `LOGIN`, the rest same as `<slug>` | Member of `<slug>`; `ALTER ROLE ... IN DATABASE <slug> SET role = '<slug>'` so every new object ends up owned by the owner (member login tested with Studio 21.2.2, object ownership check pending) | Network, SCRAM, only to its library's database |
 
 Why not a superuser for daily work: a superuser can run `COPY ... TO PROGRAM`, that is, commands
 in the PostgreSQL container. If a sqsolve flaw allowed SQL injection, with `sqsolve_admin` the
@@ -100,7 +100,7 @@ stateDiagram-v2
 | `awaiting_init` | Only to initialize | No | Yes |
 | `init_expired` | No | No | Yes, with action |
 | `active` | Yes | Yes | Yes |
-| `maintenance` | No new ones: every library role is `NOLOGIN`; open sessions go on unless closed (ADR 0024). The database keeps accepting `sqsolve_admin` | Yes | Yes |
+| `maintenance` | No new ones: every library role is `NOLOGIN`; existing sessions may stay connected but Resolve saves can fail (ADR 0024, proposed ADR 0030). The database keeps accepting `sqsolve_admin` | Yes | Yes |
 | `restoring` | No during the swap | Paused | Yes, with progress |
 | `missing` | No (no database under its name) | No | Yes, with actions |
 | `trashed` | No | No | In "Trash" |
@@ -193,7 +193,7 @@ the catalog" and are not backed up. Both are roadmap directions (`20-roadmap.md`
   errors of the other two statements that carry a verifier, the `CREATE ROLE` of a library role
   (`SQS-P020`) and the statement of `pg.Bootstrap` (`SQS-P002`), are redacted the same way and
   keep their SQLSTATE.
-- Add a per-person credential (not validated with Resolve, PoC-01 step 5): the role is created
+- Add a per-person credential (PoC-01 step 5): the role is created
   together with its membership of `sqsolve_admin` in one transaction (§3); a later failure (owner
   membership, default role, the SQLite row or `CONNECT`) drops the role and the row (`SQS-L072`),
   so the same person can be added again. A library in maintenance gets the new role as
@@ -406,7 +406,7 @@ host    all         all                          all              reject
   maintenance database (on by default); whether Resolve needs that database was not tested.
 
 With "TLS only" in Settings, the library lines use `hostssl` instead of `host` (PoC-06: Resolve
-21.1.1 on Linux connects with it; other platforms were not tested). sqsolve writes the file
+21.1.1 on Linux and 21.2.2 on macOS and Linux connected with it). sqsolve writes the file
 keeping the previous version as `pg_hba.conf.prev` and, before reloading, validates it by reading
 `pg_hba_file_rules`; if there are errors it puts `.prev` back and does not reload (`SQS-P042`, and
 the error says so when `.prev` cannot be put back). Without the stored settings it writes nothing

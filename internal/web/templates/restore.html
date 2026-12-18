@@ -37,7 +37,7 @@
   {{end}}
 </div>
 <section class="card">
-  <h2>Restore from Resolve</h2>
-  <p>You can also <a href="/backups/{{$b.ID}}/download">download the file</a> and restore it from the Resolve Project Manager. Compatibility of the format with each Resolve version is still to be verified (PoC-04).</p>
+  <h2>Download the backup</h2>
+  <p>You can <a href="/backups/{{$b.ID}}/download">download the file</a> for use with <code>pg_restore</code>. For a new library, use "Restore as new" in sqsolve. Resolve can report success despite permission errors when restoring under a different owner.</p>
 </section>
 {{end}}

@@ -31,7 +31,7 @@ procedures with expected output are in the [runbooks](../runbooks).
              volumes: db (SSD) · app (SSD) · backups (another disk)
 ```
 
-- **postgres**: the official `postgres:18.6-trixie` image, pinned by digest. Workstations connect
+- **postgres**: the official `postgres:18.7-trixie` image, pinned by digest. Workstations connect
   here.
 - **sqsolve**: a single Go binary on that same image, so `pg_dump` and `pg_restore` always match
   the server version. Runs unprivileged, with a read-only file system and no Linux capabilities.
@@ -162,9 +162,8 @@ If a different name was typed in Resolve, the panel tells you which database was
 which one it expected. If the window expires, "Open another window".
 
 The exact names of buttons and fields change between Resolve versions. "Create" from the
-Project Manager was verified with Resolve Studio 21.1.1 on Linux; connecting a second
-workstation with "Connect" is not validated with real Resolve (the acceptance tests had no
-second workstation).
+Project Manager worked on Linux with Studio 21.1.1 and on macOS with Studio 21.2.2.
+Linux joined the latter library with "Connect" and a per-person credential.
 
 ### Connect the other workstations
 
@@ -172,16 +171,21 @@ On each workstation: add the network library with **Connect** and the same data.
 "Instructions to share" link on the Connection tab of each library opens a page ready to print
 or send, without the password. Resolve does not ask for the port: it uses 5432. For live
 collaboration every workstation needs Resolve Studio on the same version and TCP ports 50059 to
-50314 open **between workstations** (that traffic does not go through sqsolve). Collaboration
-between workstations is not validated with real Resolve (PoC-07 has not run).
+50314 open **between workstations** (that traffic does not go through sqsolve). Chat and bin
+locking worked in the [two-workstation test](../acceptance/resolve-21.2.2.md) over SSH
+forwards. Check the connection between editors on your network.
 
 ### Maintenance, trash and purge
 
-- **Maintenance**: the library's users cannot open new connections (their PostgreSQL users are
-  disabled); whoever is already inside keeps working unless you tick "Also close open
-  sessions". If some cannot be closed, the panel says so (`SQS-L082`) and the library stays in
-  maintenance; close the rest from the Activity tab. Backups, restore by replacement, revert,
-  delete and export keep working, because sqsolve can still reach the database. Reopening
+- **Maintenance**. Save and close all projects on every workstation first. With JavaScript
+  enabled, the panel asks you to confirm this before starting maintenance. The API does
+  not prompt you. Maintenance prevents new logins. Resolve may need a new connection to
+  finish a save even when "Also close open sessions" is off. In testing, edits were missing
+  after reopening the project. Wait for the administrator to reopen the library before
+  reconnecting. If sqsolve cannot close requested sessions, it reports `SQS-L082` and the
+  library stays in maintenance. Close the remaining sessions from the Activity tab.
+  Backups, restore by replacement, revert, delete and export keep working because
+  sqsolve can still reach the database. Reopening
   enables only the users whose credential is active: a revoked person stays out.
 - **Delete**: takes a final backup, moves the library to the trash for 30 days and takes it off
   the network. It can be brought back from the trash.
@@ -237,11 +241,12 @@ between workstations is not validated with real Resolve (PoC-07 has not run).
   without touching the library (experimental; enable it in Settings).
 - **Download** a backup from its page. **Import** one from elsewhere (another server, the
   official Project Server, a download): upload it from "Import", or copy it to `backups/_import/`
-  and pick it from the list (better for multi-GB files). Importing a backup made by Resolve
-  itself or by the official Project Server is not validated with real Resolve (PoC-04). Wait
-  until the copy has finished: a file that is still growing is refused (`SQS-B071`), and every
-  import reads the whole archive before cataloguing it, so a file cut short or damaged is refused
-  too (`SQS-B072`). The file in `_import/` is never moved during the import; if you tick "Delete
+  and pick it from the list (better for multi-GB files). sqsolve imported and verified a backup
+  from Resolve Studio 21.2.2 on macOS. Project Server files remain unverified.
+  For a new library use "Restore as new" in sqsolve. Resolve's own Restore can report success
+  despite ownership errors. Wait until the copy has finished. A file that is still growing
+  is refused (`SQS-B071`). Every import reads the whole archive before cataloguing it, so a
+  file cut short or damaged is refused too (`SQS-B072`). The file in `_import/` is never moved during the import; if you tick "Delete
   the original from the import folder when done" it is removed only once the backup is in the
   catalog (without writing the data twice), so a power cut in the middle never costs you your
   only copy. If you replace or change that file while it is being imported, it is not deleted
@@ -296,8 +301,8 @@ its Revert puts the original back.
   them without changing everybody's password. Revoking also closes their open sessions; if they
   cannot be closed the panel says so (`SQS-L081`): the person cannot connect again, but a Resolve
   still connected with that user keeps working until it disconnects or you close that session
-  ("Close" in the Activity tab, or maintenance with "Also close open sessions"). Per-person users
-  are not validated with real Resolve (PoC-01 did not get to that step).
+  ("Close" in the Activity tab, or maintenance with "Also close open sessions"). The Linux workstation
+  used a per-person credential to create and save a project in the 21.2.2 test.
 - **Change password** (Access tab): the workstations using it will have to type the new one.
 - **Allowed networks** (Access tab): limit the networks that can reach that library (for example
   `192.168.10.0/24`). Without rules, any address that reaches the port can connect. On the LAN
@@ -446,13 +451,13 @@ workflow; images tagged `edge` are not signed.
 
 ### PostgreSQL minor updates
 
-The `postgres` image in your compose file is pinned by digest (`postgres:18.6-trixie@sha256:...`)
+The `postgres` image in your compose file is pinned by digest (`postgres:18.7-trixie@sha256:...`)
 and **updating sqsolve does not change it**: Docker only pulls the images your file names. A
 PostgreSQL minor release carries security fixes, and a rebuild of the same version carries the
 security updates of its Debian base, so when the notes of a sqsolve release say that it pins a new
 PostgreSQL minor version or a rebuilt image, update it too:
 
-1. Back up first: PostgreSQL restarts.
+1. Save and close all projects, then back up the libraries. PostgreSQL will restart.
 2. Replace the `image:` line of the `postgres` service with the one in the same release's compose
    file (`sqsolve-X.Y.Z-compose.yaml`, attached to the release on GitHub), or paste that whole file
    and set again your paths, `TZ` and user, and change its `x-sqsolve` line back to `1` (the

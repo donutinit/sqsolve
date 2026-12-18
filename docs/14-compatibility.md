@@ -10,20 +10,21 @@
 | **Unsupported** | Does not work or is not tested |
 
 Target of the policy: the current major Resolve family is supported, plus the latest version of
-the previous one that Blackmagic declares compatible at library level. As of 1.2.5 no Resolve
-version reaches "Supported": the script of §4 has not run in full on any version (steps 3, 5 and
-6 need what PoC-03, PoC-04 and PoC-07 did not cover), so the matrix uses "Verified" for what was
-tested. sqsolve does not check a library's declared Resolve version against this matrix; showing
+the previous one that Blackmagic declares compatible at library level. As of 1.2.6 no Resolve
+version reaches "Supported". The full script in §4 remains incomplete, including a real library
+upgrade. The matrix uses "Verified" for the checks that passed.
+sqsolve does not check a library's declared Resolve version against this matrix; showing
 the matrix in the panel is a roadmap item (`docs/20-roadmap.md`).
 
-## 2. Matrix as of 2026-10-26 (sqsolve 1.2.2)
+## 2. Matrix as of 2026-12-17 (sqsolve 1.2.5 application code)
 
 ### 2.1 DaVinci Resolve
 
 | Version | Level | Basis for the decision |
 |---|---|---|
+| Studio 21.2.2 on macOS and Linux | Verified for the listed checks | Build 9, PostgreSQL 18.7. [Two workstations](acceptance/resolve-21.2.2.md) verified Create on macOS, Connect with a member on Linux, TLS 1.3 including TLS only, collaboration over SSH forwards, import of a Mac backup, restore as new, replace and revert. Resolve reported successful restores with ownership errors on macOS. Linux lost edits during maintenance. Close projects first. |
 | Studio 21.1.1 on Linux | Verified | Build 10 with PostgreSQL 18.6, in the PoCs of 2026-10-19 (`docs/poc/`) and the acceptance records (`docs/acceptance/1.0.md`; `docs/acceptance/1.2.2.md`, on Fedora Linux 44): "Create" in the initialization window (E1) and daily use without `CREATEDB`; "Connect" to an empty database (E0) fails (PoC-01). Fingerprint stable under use (PoC-03). A library restored by sqsolve opens in Resolve (PoC-04 step 3). TLS 1.3 negotiated on its own with `sslmode=prefer`, the self-signed certificate accepted without verification, connects with `hostssl` required (PoC-06). Real client IP on the LAN (PoC-08). After replace and revert Resolve reconnects on its own and its next save writes into the restored library (PoC-09, acceptance 1.2.2). Experimental export verified on 2026-10-19 (`22` §6, §3 below) |
-| 21.1.x on macOS and Windows, other 21.1.x builds | Expected | Blackmagic declares libraries on PostgreSQL 13+ and ships 18 [01 §4]; no record. TLS behaviour on macOS and Windows is unknown (PoC-06) |
+| 21.1.x on macOS and Windows, other 21.1.x builds | Expected | Blackmagic declares libraries on PostgreSQL 13+ and ships 18 [01 §4]. No TLS record for these builds (PoC-06) |
 | 21.0.x | Expected | Same family; upgrading to 21.1.x is recommended |
 | 20.3.2 | Expected | Libraries compatible with 21 according to Blackmagic [01 §6]; PoC-02 has not run |
 | 19.x, 18.x | Expected at most, without tests | They used PostgreSQL 13; no guarantee with 18 |
@@ -31,11 +32,11 @@ the matrix in the panel is a roadmap item (`docs/20-roadmap.md`).
 
 Not validated with real Resolve, on any version or platform:
 
-- Resolve on macOS and Windows.
-- The free edition of Resolve: every record used Studio.
-- Collaboration between two workstations (PoC-07; AC-04 to AC-06 of `docs/acceptance/1.0.md`).
-- Resolve's own Backup and Restore against sqsolve's files (PoC-04 steps 1, 2 and 4).
-- Per-person credentials and a database owned by `sqsolve_admin` (PoC-01 steps 3 and 5).
+- Windows and the free edition.
+- Direct LAN collaboration, blocked ports and exclusive timeline editing (PoC-07).
+- Error-free direct restore by Resolve under a different owner (PoC-04).
+- Creation with a database owned by `sqsolve_admin` and ownership of new objects when using
+  a per-person credential (PoC-01 steps 3 and 5).
 - A schema fingerprint change during a real Resolve upgrade, and with it the upgrade window of §5
   (PoC-03).
 - Resolve 20.3.2 and the full Resolve by PostgreSQL matrix (PoC-02).
@@ -44,7 +45,7 @@ Not validated with real Resolve, on any version or platform:
 
 | Version | Use in sqsolve |
 |---|---|
-| 18.x | Only version packaged (`postgres:18.6-trixie`, pinned by digest in `deploy/compose.yaml`); every record ran on 18.6 |
+| 18.x | Only major version packaged. The reference Compose pins `postgres:18.7-trixie` by digest. The 21.2.2 lab used 18.7. Release 1.2.5 and earlier tests used 18.6 |
 | 17.x | Not packaged; there is no 17 profile. PoC-02, which would show whether a Resolve version needs one, has not run |
 | 16.x | Not used: sqsolve runs only its own PostgreSQL 18 container and has no mode for an external server. The role model of `07` §3 assumes the `CREATEROLE` semantics of 16 or later [01 §12] |
 | 15 or earlier | Unsupported as a server. sqsolve does not migrate libraries from another server (CU-30, `docs/20-roadmap.md`); a custom-format `pg_dump` file made there can be imported as a backup (CU-17, `11` §7.6) |
@@ -64,10 +65,11 @@ Not validated with real Resolve, on any version or platform:
    characters, for example `21.1.1`). It is copied into each backup's manifest.
 2. **Schema fingerprint** (`07` §9) compared with the registry of known fingerprints included in
    each sqsolve version (`internal/compat/fingerprints.json`), which also indicates which
-   exports were verified with that fingerprint (`verified`). In 1.2.5 the registry holds one
+   exports were verified with that fingerprint (`verified`). In 1.2.6 the registry holds one
    fingerprint: Resolve 21.1.1 (`21.1.1.0010`, `DbPrjVer` 17), `drx` and `drp` verified on
    2026-10-19. The export pages show "Not verified with Resolve" for any other fingerprint; the
-   registry is used only by the experimental export.
+   registry is used only by the experimental export. Studio 21.2.2 produced the same fingerprint.
+   The badge alone cannot distinguish these versions. The export kit for 21.2.2 is incomplete.
 3. `library.schema_changed` events with the old and new fingerprint, when the fingerprint taken at
    a backup or at the periodic refresh (every 5 minutes for active libraries and libraries in
    maintenance) differs from the stored one.
@@ -78,8 +80,8 @@ No internal Resolve version table is read: it is not documented.
 
 Owner: whoever maintains the matrix. Target deadline: within 14 days after a Resolve release;
 betas are tested only if there is time and are marked as such. The script has not run in full on
-any version: the records for 21.1.1 are the PoC reports (`docs/poc/`) and the acceptance records
-(`docs/acceptance/`).
+any version: the 21.1.1 and 21.2.2 records are in `docs/poc/` and
+`docs/acceptance/`.
 
 1. Read the release notes looking for "project library", "PostgreSQL", "Project Server",
    "collaboration" and compatibility notices. Record quotes in `docs/compat/<version>.md`.

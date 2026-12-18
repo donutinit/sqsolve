@@ -147,7 +147,9 @@ queued or running on the library, and tabs:
   text for media paths, client, etc.); identifier, database, creation and size.
 - **Danger zone**: put in maintenance (optionally closing open sessions) or reopen, revert the
   last restore while the previous state is kept, delete, and purge now from the trash.
-  Differentiated background and an explanation of each action.
+  Each action has an explanation. With JavaScript enabled, the panel asks the operator to
+  confirm that all editors saved and closed their projects before enabling maintenance,
+  even if sessions stay open. Reopening the library has no such prompt.
 
 ### 3.4 Backups
 
@@ -259,6 +261,9 @@ send to an editor. sqsolve has no connection portal for collaborators (`20-roadm
    anything.
 4. Progress with visible steps on the job page. While the previous state is kept, the Danger zone
    offers "Revert the last restore", which asks to type the slug again.
+
+The download section warns that the Resolve Project Manager can report success despite
+permission errors when restoring under another owner.
 
 ### 4.4 Delete
 

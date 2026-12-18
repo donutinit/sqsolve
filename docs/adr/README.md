@@ -35,3 +35,4 @@ Format: context, decision, alternatives, consequences. Statuses: **Proposed**, *
 | [0027](0027-major-version-image-tag.md) | The reference compose uses the major version image tag (`1`), so TrueNAS offers every 1.x release as an update; 2.0 never arrives through it | Accepted |
 | [0028](0028-unique-job-identity.md) | A unique job is its type, its library and its parameters: the same request returns the queued job, different parameters are refused (`SQS-J005`); backups keep "the first request wins" | Accepted (extended by 0029) |
 | [0029](0029-unique-identity-for-replace-delete-untrash-and-purge.md) | Restore by replacing, delete, recover from the trash and a purge started by hand are unique jobs as ADR 0028 defines them; a purge by hand and the automatic purge are one job | Accepted |
+| [0030](0030-maintenance-saves.md) | Close Resolve projects before maintenance (operator guidance for ADR 0024) | Proposed |

@@ -2,8 +2,8 @@
 
 The PoCs were defined to turn the INVESTIGATE items of `01-research.md` into facts before writing
 the code that depends on them. This document keeps each PoC's question and procedure and records
-which ones ran, what they found and which were not run. Each PoC that ran has a report in
-`docs/poc/poc-NN-<name>.md` with the date, exact versions, steps, results and the decision taken.
+which ones ran, what they found and which were not run. Records are in
+`docs/poc/` and `docs/acceptance/` with the date, exact versions, steps, results and the decision taken.
 Resolve behaviour that neither those reports nor the acceptance records (`docs/acceptance/`) cover
 is not validated with real Resolve.
 
@@ -16,7 +16,7 @@ is not validated with real Resolve.
 - Logs containing Resolve's SQL statements are kept outside the repo (Diego's `/mnt/...`) and
   are not published. Only conclusions go into the report (for example, "it runs `CREATE
   DATABASE` while connected to the `postgres` database"), not the schema.
-- Base environment of the PoCs that ran: the sqsolve test installation on mininas (TrueNAS
+- Base environment of the October PoCs: the sqsolve test installation on mininas (TrueNAS
   25.10.7, Custom App, PostgreSQL 18.6, sqsolve 0.1.5 and 0.1.6) and Diego's Linux workstation
   with Resolve Studio 21.1.1 build 10. The results come from the system catalog,
   `pg_stat_activity`, `pg_stat_ssl`, Resolve's log and its scripting API. A separate lab Compose
@@ -26,20 +26,22 @@ is not validated with real Resolve.
 
 | PoC | Topic | Priority | Blocks | Status |
 |---|---|---|---|---|
-| PoC-01 | Library lifecycle and minimum privileges | Critical | Creation strategy, roles and credentials (`07` §3 to §6, ADR 0008) | **Partly run on 2026-10-19** (`docs/poc/poc-01-lifecycle.md`): E1 works, E0 does not work with 21.1.1, daily use works without `CREATEDB`. Not run: a database owned by `sqsolve_admin` (step 3) and a member role (step 5), so sqsolve's per-person credentials are not validated with Resolve |
-| PoC-02 | Resolve × PostgreSQL version matrix | Critical | ADR 0006, `14-compatibility.md` | **Not run.** The records cover only Resolve Studio 21.1.1 with PostgreSQL 18.6; 20.3.2 and the rest of the matrix are not validated |
+| PoC-01 | Library lifecycle and minimum privileges | Critical | Creation strategy, roles and credentials (`07` §3 to §6, ADR 0008) | **Partly run on 2026-10-19** (`docs/poc/poc-01-lifecycle.md`): E1 works, E0 does not work with 21.1.1, daily use works without `CREATEDB`. A Linux member connected and edited in Studio 21.2.2. Object ownership and step 3 remain open |
+| PoC-02 | Resolve × PostgreSQL version matrix | Critical | ADR 0006, `14-compatibility.md` | **Not run.** The records cover Studio 21.1.1 on PostgreSQL 18.6 and 21.2.2 on 18.7; 20.3.2 and the rest of the matrix are not validated |
 | PoC-03 | Schema fingerprint and upgrade detection | High | `library.schema_changed` (`07` §9) and the upgrade window (`14` §5) | **Partly run on 2026-10-19** (`docs/poc/poc-03-fingerprint.md`): stable under use. Not run: a real Resolve upgrade, so a fingerprint change on upgrade is not validated |
-| PoC-04 | Backup format and cross restore | Critical | Backup and restore (`11`), any claim about Resolve's own Backup and Restore | **Partly run on 2026-10-19** (`docs/poc/poc-04-backup-format.md`): Resolve opens a library restored by sqsolve. Not run: steps 1, 2 and 4, so Resolve's own Backup and Restore against sqsolve's files is not validated |
+| PoC-04 | Backup format and cross restore | Critical | Backup and restore (`11`), any claim about Resolve's own Backup and Restore | **Partly run on 2026-10-19** (`docs/poc/poc-04-backup-format.md`): Resolve opens a library restored by sqsolve. Studio 21.2.2 produced custom gzip files. Direct Mac Restore ignored ownership errors with gzip and zstd |
 | PoC-05 | `.resolvedbkey` keys | Medium | `.resolvedbkey` module (ADR 0013) | **Not run.** sqsolve does not generate keys |
-| PoC-06 | TLS and SCRAM from Resolve | High | Default values of `pg_hba.conf`, "TLS only" mode | **Run on 2026-10-19** (`docs/poc/poc-06-tls.md`): Resolve 21.1.1 on Linux encrypts on its own and connects with mandatory `hostssl`. Not tested on macOS or Windows |
-| PoC-07 | Collaboration and network traffic | High | Documentation for editors, ADR 0012 | **Not run.** Collaboration between two workstations is not validated |
+| PoC-06 | TLS and SCRAM from Resolve | High | Default values of `pg_hba.conf`, "TLS only" mode | **Run on 2026-10-19** (`docs/poc/poc-06-tls.md`): Resolve 21.1.1 on Linux encrypts on its own and connects with mandatory `hostssl`. Studio 21.2.2 also connected on macOS and Linux with mandatory TLS |
+| PoC-07 | Collaboration and network traffic | High | Documentation for editors, ADR 0012 | **Partly run.** Chat, bin locking and timeline markers worked over SSH forwards |
 | PoC-08 | Network: source IP in Docker, port, VPN | High | Network rules per library, remote access guide | **Partly run on 2026-10-19** (`docs/poc/poc-08-network.md`): real IP on the LAN; through the TrueNAS Tailscale app the container IP arrives. Not run: another port or a host name in Resolve, Resolve and collaboration over the VPN |
-| PoC-09 | Restricted states and forced disconnect | Critical | Restore by swap, revert, maintenance mode | **Run on 2026-10-19** (`docs/poc/poc-09-forced-disconnect.md`): Resolve reconnects on its own after the swap; the project must be closed first. Seen on screen in the 1.2.2 acceptance (2026-10-26), for a revert too. Not run: steps 3 and 4 |
-| PoC-10 | Locks and `pg_dump` duration under real use | Medium | Scheduling recommendations | **Not run.** The effect of a hot backup on editors is not measured |
+| PoC-09 | Restricted states and forced disconnect | Critical | Restore by swap, revert, maintenance mode | **Run on 2026-10-19** (`docs/poc/poc-09-forced-disconnect.md`): Resolve reconnects on its own after the swap; the project must be closed first. Seen on screen in the 1.2.2 acceptance (2026-10-26), for a revert too. Step 4 with Studio 21.2.2 showed failed saves in maintenance. Step 3 remains open |
+| PoC-10 | Locks and `pg_dump` duration under real use | Medium | Scheduling recommendations | **Small sample only.** Two editors saved during a backup. Large libraries remain open |
 
 PoC-01, 03, 04, 06, 08 and 09 ran on 2026-10-19, the day of the 1.0 acceptance
 (`docs/acceptance/1.0.md`); PoC-09 ran again by hand, watching Resolve's screen, on 2026-10-26
-(`docs/acceptance/1.2.2.md`). PoC-02, 05, 07 and 10 have not run.
+(`docs/acceptance/1.2.2.md`). The [2026-12-17 run](acceptance/resolve-21.2.2.md) extended
+PoC-01, 04, 06 and 09 and sampled 07 and 10 in a temporary Linux lab. The exact matrix of
+PoC-02 and Project Server keys (PoC-05) remain open.
 
 ## PoC-01. Lifecycle and minimum privileges
 
@@ -83,9 +85,10 @@ swap renames will be done with the superuser over the local socket, with an audi
 empty database (E0) does not initialize it and Resolve marks it incompatible; daily use works
 with the role without `CREATEDB`; an idle workstation holds 1 connection, with bursts of 6 when
 switching library or loading a project. Plan B became the normal path without the superuser:
-`sqsolve_admin` acts as owner through membership of the library role (`07` §3). Not run: steps 3
-(database owned by `sqsolve_admin`), 5 (member role), 7 (accent ordering) and 8 (Resolve 20.3.2),
-and the render case of step 6.
+`sqsolve_admin` acts as owner through membership of the library role (`07` §3).
+On 2026-12-17 Linux used a member credential to connect, create, save and
+reopen projects. Step 3, object ownership, accent ordering, 20.3.2 and render connections
+are still open.
 
 ## PoC-02. Version matrix
 
@@ -105,8 +108,8 @@ media, edit a timeline, close and reopen, back up from Resolve:
 **Decision it enables.** PostgreSQL 18 is confirmed as the only default version, or an
 alternative profile (17) is added only for teams tied to a Resolve version.
 
-**Result.** Not run. The PoCs that ran and both acceptance records used only Resolve Studio 21.1.1
-with PostgreSQL 18.6. PostgreSQL 18 is the only packaged version and there is no 17 profile.
+**Result.** The exact matrix has not run. Studio 21.1.1 on PostgreSQL 18.6 and Studio
+21.2.2 on 18.7 worked for the recorded checks. PostgreSQL 18 is the only packaged version.
 
 ## PoC-03. Schema fingerprint
 
@@ -122,7 +125,7 @@ changes. If upgrading does not change the schema (only project data), it is docu
 fingerprint does not detect that case and the upgrade window becomes mandatory in the guide.
 
 **Result (2026-10-19).** Partly run; report in `docs/poc/poc-03-fingerprint.md`. Only 21.1.1 was
-available: the fingerprint stayed the same under normal use (creating, editing, saving and
+available in October. The fingerprint stayed the same under normal use (creating, editing, saving and
 deleting projects and timelines). The library was not created with 20.3.2 nor upgraded, so
 whether an upgrade changes the fingerprint is not validated.
 
@@ -153,9 +156,10 @@ compatibility.
 **Result (2026-10-19).** Partly run; report in `docs/poc/poc-04-backup-format.md`. Step 3: a backup
 of `apolo` restored by sqsolve as the new library `apolo_poc` opened in Resolve 21.1.1, which
 listed its projects and created one in it; the check that the original library did not receive
-that project was not run. Steps 1, 2 and 4 were not run (they need Resolve's Project Manager), so
-the format of Resolve's own backup file, whether Resolve restores sqsolve's files and which
-compression it accepts are not known.
+that project was not run. On 2026-12-17 the new test libraries `sqdec17` and `sqclone` had
+distinct extra projects. Studio 21.2.2 produced custom gzip archives. sqsolve imported the Mac archive,
+verified it at L2 and restored it. Mac Restore opened gzip and zstd copies despite 150
+ignored ownership errors each. Use sqsolve to restore under a different owner.
 
 ## PoC-05. `.resolvedbkey` keys
 
@@ -195,8 +199,8 @@ access outside the LAN stays.
 
 **Result (2026-10-19).** Done; report in `docs/poc/poc-06-tls.md`. Resolve Studio 21.1.1 on
 Linux negotiates TLS 1.3 on its own, accepts the self-signed certificate without verifying it
-and also connects with mandatory `hostssl` ("TLS only" mode). Not tested on macOS or Windows,
-and `ssl_min_protocol_version = TLSv1.3` was not tried.
+and also connects with mandatory `hostssl` ("TLS only" mode). Studio 21.2.2 connected on both macOS and Linux
+with TLS required. Windows remains open and `ssl_min_protocol_version = TLSv1.3` was not tried.
 
 ## PoC-07. Collaboration and traffic
 
@@ -211,9 +215,10 @@ of one workstation and observe the symptom. Repeat with a workstation running fr
 **Success.** List of ports and traffic directions; visible symptoms of each failure for the
 troubleshooting guide; answer about the free version.
 
-**Result.** Not run. No record covers two workstations on the same library (the 1.0 acceptance
-left AC-04 to AC-06 undone), so collaboration, its ports and its behaviour with the free version
-are not validated.
+**Result (2026-12-17).** Studio 21.2.2 on macOS and Linux exchanged chat messages and
+timeline markers. A bin locked on the Mac refused a Linux edit, which succeeded after
+release. The clients used 50059 and 50060 via SSH forwards. Direct networking, a full
+capture, blocked ports, timeline locking and the free edition remain open.
 
 ## PoC-08. Network
 
@@ -267,9 +272,8 @@ saving. On 2026-10-26 the 1.2.2 acceptance saw it on screen for three replacemen
 (`docs/acceptance/1.2.2.md`): Resolve shows no dialog and its next save writes what it has in
 memory into the restored library. The replace and revert pages ask to close the project in
 Resolve first; a technical lock after a replacement is a roadmap item (`docs/20-roadmap.md`).
-Steps 3 and 4 were not run: the "archived (read only)" state was not evaluated and sqsolve has
-none, and what Resolve shows when maintenance, which sets the library roles `NOLOGIN` since ADR
-0024, refuses a new connection is To be confirmed.
+Step 3 remains open. Step 4 on 2026-12-17 showed that Studio 21.2.2 on Linux could lose
+edits when saving and closing during maintenance. Close projects before enabling maintenance.
 
 ## PoC-10. Locks and `pg_dump` duration
 
@@ -283,5 +287,5 @@ in Resolve. Repeat the test restore into an auxiliary database.
 **Success.** Duration data per size for the guide; confirmation that the hot backup does not
 block normal work or, if it does, in which operations.
 
-**Result.** Not run: the duration of `pg_dump` per library size and its effect on editors are not
-measured.
+**Result (2026-12-17).** One 24,303,295-byte library took 177 ms for a backup while two
+workstations edited. L2 passed. Large libraries and lock waits remain to be measured.

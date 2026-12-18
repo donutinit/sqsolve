@@ -24,7 +24,7 @@ with verified backups, without depending on anyone else.
 | **Individual editor** | One person with a desktop and a laptop, NAS at home | Open the same project on both machines; automatic backups without thinking about them |
 | **Small studio** | 2 to 10 workstations, editors, colorist, assistant | Libraries per client or production, Resolve Studio collaboration, per-person access, fast restores |
 | **Technical administrator** | Whoever installs and maintains the NAS (may be the editor) | Clear installation, alerts, upgrades without surprises, documented recovery |
-| **External collaborator** | Freelancer working over a VPN for a few days | Receive access to a library, and have it removable without affecting the others (per-person credentials, not validated with real Resolve; there is no collaborator portal) |
+| **External collaborator** | Freelancer working over a VPN for a few days | Receive access to a library, and have it removable without affecting the others (per-person credentials, no collaborator portal) |
 
 ## 4. Scope
 
@@ -49,7 +49,7 @@ with verified backups, without depending on anyone else.
 
 ### Optional modules not implemented
 
-sqsolve 1.2.5 has none of these; they are product directions in `20-roadmap.md`:
+sqsolve 1.2.6 has none of these; they are product directions in `20-roadmap.md`:
 
 - `.resolvedbkey` keys (experimental, depends on PoC-05, which has not been run).
 - Encrypted off-site copies with restic.
@@ -58,18 +58,18 @@ sqsolve 1.2.5 has none of these; they are product directions in `20-roadmap.md`:
 
 ## 5. Use cases
 
-Status in 1.2.5. "Available" means the panel, the API or the console does it. Resolve behavior is
-validated only as recorded in `acceptance/1.0.md`, `acceptance/1.2.2.md` and `poc/` (Resolve
-Studio 21.1.1 on Linux); where a case depends on Resolve beyond those records, the status says so.
+Status in 1.2.6. "Available" means the panel, the API or the console does it. Resolve behavior is
+validated only as recorded in `acceptance/1.0.md`, `acceptance/1.2.2.md`,
+`acceptance/resolve-21.2.2.md` and `poc/`.
 
-| ID | Case | Actor | Status (1.2.5) |
+| ID | Case | Actor | Status (1.2.6) |
 |---|---|---|---|
 | CU-01 | Install sqsolve with a Compose file and complete the setup wizard | Administrator | Available |
 | CU-02 | Log in and out of the panel, with optional second factor | Administrator, operator | Available |
 | CU-03 | See the overall status: services, space, latest backups, alerts | Everyone | Available |
 | CU-04 | Create a new library | Administrator | Available |
 | CU-05 | Get the connection details and connect a workstation | Administrator, editor | Available |
-| CU-06 | Connect a second workstation to the same library | Editor | Available; not validated with two workstations (AC-04, AC-05) |
+| CU-06 | Connect a second workstation to the same library | Editor | Available; tested over SSH on macOS and Linux with Studio 21.2.2 |
 | CU-07 | See who is connected to each library | Administrator, operator | Available |
 | CU-08 | Rotate a library's password | Administrator | Available |
 | CU-09 | Put a library into maintenance (block connections) | Administrator | Available |
@@ -79,8 +79,8 @@ Studio 21.1.1 on Linux); where a case depends on Resolve beyond those records, t
 | CU-13 | Browse the backup catalog and its verification | Everyone | Available |
 | CU-14 | Restore a backup as a new library | Administrator, operator | Available |
 | CU-15 | Restore a backup replacing the library, with revert | Administrator | Available; the project must be closed in Resolve first (`19-risks.md` T-05) |
-| CU-16 | Download a backup to restore it in Resolve | Administrator, operator | Available; restoring the file with Resolve's own Restore is not validated (PoC-04) |
-| CU-17 | Import an external backup (from Resolve or another server) | Administrator | Available; importing a file made by Resolve's own Backup is not validated (PoC-04) |
+| CU-16 | Download a backup to restore it in Resolve | Administrator, operator | Available; Studio 21.2.2 reported success despite ownership errors (PoC-04) |
+| CU-17 | Import an external backup (from Resolve or another server) | Administrator | Available; a Mac backup from Studio 21.2.2 passed L2 and opened on Linux (PoC-04) |
 | CU-18 | See queued, running, succeeded and failed jobs, with their log | Everyone | Available |
 | CU-19 | Receive notifications by email, webhook or ntfy | Administrator | Available; email and ntfy not tested against real servers |
 | CU-20 | Browse the audit log | Administrator | Available |
@@ -88,7 +88,7 @@ Studio 21.1.1 on Linux); where a case depends on Resolve beyond those records, t
 | CU-22 | Upgrade sqsolve or PostgreSQL (minor version) keeping data | Administrator | Available |
 | CU-23 | Recover the whole installation on another server | Administrator | Available |
 | CU-24 | Generate a diagnostic bundle | Administrator | Available |
-| CU-25 | Issue per-person credentials and revoke them | Administrator | Available; not validated with real Resolve (PoC-01 steps 3 and 5) |
+| CU-25 | Issue per-person credentials and revoke them | Administrator | Available; login and editing tested in Studio 21.2.2, revocation untested in Resolve |
 | CU-26 | Restrict a library to certain networks | Administrator | Available |
 | CU-27 | Connection portal: a collaborator sees and downloads only their own access | Collaborator | Not implemented |
 | CU-28 | Copy backups to an encrypted external repository | Administrator | Not implemented |

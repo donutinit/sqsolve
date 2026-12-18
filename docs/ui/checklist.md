@@ -6,6 +6,9 @@ changed when the list was made. 16 members out of 30 candidates (the page templa
 `internal/web/templates`, without `layout.html` and `partials.html`; with `static/app.css` and
 `funcs.go`), served by `cmd/sqsolve serve`. Read on 2026-10-18 with the patterns phase of
 `ui-consistency`; members and counts redone on 2026-10-26 against the templates of 1.2.2.
+Recounted for the maintenance and restore wording on 2026-12-17. The same 16 of 30 pages
+have 64 card sections, 54 section headings, 14 notices and 49 POST forms with 49 CSRF
+partials. The maintenance form now uses the existing confirmation dialog.
 
 Members: account, activity, backup, backup_export, backups, dashboard, health, import, job, jobs,
 libraries, library, library_export, library_new, restore, settings. Non-members (14): single-card
@@ -73,7 +76,7 @@ It is a snapshot: if this list and the code disagree, the code wins and the coun
   (4); secondary `ghost` (7 buttons, 9 links) and `ghost small` inside tables and action rows
   (12, plus a `small ghost` and a `small` in the user editor of settings); main destructive `danger` (1 button, 3 links to the confirmation pages); secondary
   destructive `ghost danger` (2) and, inside tables, `ghost small danger` (5); `warn` for revert
-  and for maintenance (2). Every destructive action asks for confirmation: `data-confirm` (8) or
+  and for maintenance (2). Every destructive action asks for confirmation: `data-confirm` (9) or
   typing the identifier (2 in the pages, and the delete, purge and revert pages); "Revoke" token
   did not ask for it, fixed. Closing an export from a backup, which only drops its temporary
   database, asks for none.

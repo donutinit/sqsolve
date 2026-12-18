@@ -5,6 +5,39 @@ from here (`.github/workflows/release.yml`).
 
 ## [Unreleased]
 
+## [1.2.6] 2026-12-17
+
+- Save and close projects before maintenance. Resolve Studio 21.2.2 on Linux lost edits
+  during maintenance even with existing sessions left open. With JavaScript enabled, the
+  panel asks the administrator to confirm that every editor has saved and closed their
+  projects. The API is unchanged.
+- Use "Restore as new" in sqsolve when changing library owners. The download section warns
+  that Resolve can report success after permission errors. See the
+  [macOS and Linux checks](https://github.com/donutinit/sqsolve/blob/v1.2.6/docs/acceptance/resolve-21.2.2.md).
+- The sqsolve image and the reference Compose now use PostgreSQL 18.7.
+- Security fixes in the [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5) builder
+  address GO-2026-7052, GO-2026-7051, GO-2026-7049, GO-2026-7039, GO-2026-7038 and
+  GO-2026-7037. We took the builder image before the usual seven-day wait because
+  govulncheck found all six in the previous build.
+- Updated the workflow pins for setup-go to 7.1.0, cosign-installer to 4.1.4 and
+  action-gh-release to 3.0.5.
+
+**Upgrade**. Save and close all projects on every workstation and back up the libraries.
+PostgreSQL will restart. No library migration is needed from 18.6. Review the
+[PostgreSQL 18.7 release notes](https://www.postgresql.org/docs/release/18.7/)
+for guidance on affected indexes. Updating sqsolve leaves the PostgreSQL image in your
+Compose file unchanged. Replace the `postgres` service's image line with this one.
+
+```yaml
+    image: postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+```
+
+With the `1` tag, run `docker compose pull` and `docker compose up -d`. On TrueNAS,
+edit the app's YAML and select Update.
+
+**Rollback**. Pin sqsolve to `1.2.5` and keep PostgreSQL 18.7. The same precautions
+about maintenance and restore apply on 1.2.5.
+
 ## [1.2.5] 2026-11-13
 
 The rebuilt PostgreSQL 18.6 image: the sqsolve image is built on it, and the compose file pins it.

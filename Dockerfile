@@ -9,7 +9,7 @@
 # reference must stay identical to the one in deploy/compose.yaml: CI checks it
 # (make pg-image-check).
 
-FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:c47c3fda018d13d43a6bf5ebac3e5bba8a23a35782aa4faf531afaf47c64c39f AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie@sha256:0927a69e8e51ee2a7c8a9eebd81faf0dc9b363f3192a7e84f8c9b41635565f3c AS build
 ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -24,7 +24,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs
       -ldflags "-w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
       -o /out/sqsolve ./cmd/sqsolve
 
-FROM postgres:18.6-trixie@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+FROM postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
 ARG VERSION=dev COMMIT=unknown
 LABEL org.opencontainers.image.title="sqsolve" \
       org.opencontainers.image.description="Free server for DaVinci Resolve project libraries" \

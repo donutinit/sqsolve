@@ -152,6 +152,11 @@ The only verified fingerprint (2026-10-19):
 `sha256:2bf9e02acd6f8389b240fddf0cb312b8a7b6a72dff48d8101609e6a80f150fee`, Resolve 21.1.1
 (`21.1.1.0010`), `DbPrjVer` 17.
 
+[The 21.2.2 run](acceptance/resolve-21.2.2.md) produced that same fingerprint. Its native
+project declared a different application build. Two test projects exported and one imported.
+Canonical equivalence and grade import are still open. The registry continues to describe the
+21.1.1 run only.
+
 ## 7. UI, API and permissions
 
 **Export** tab in the library detail, with an "Experimental" badge, a "no guarantee" notice and

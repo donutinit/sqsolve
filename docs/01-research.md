@@ -113,9 +113,8 @@ Other relevant facts:
   Manager [5] (VERIFIED).
 - Free tools produce backups with `pg_dump --format=custom --blobs` and the `.backup`
   extension, and claim they can be restored from the Resolve interface [9][11] (REPORTED). The
-  exact internal format of the official file is not documented: **INVESTIGATE (PoC-04)**. PoC-04
-  did not reach it: the steps that use Resolve's own Backup and Restore were not run
-  (`docs/poc/poc-04-backup-format.md`).
+  [21.2.2 run](acceptance/resolve-21.2.2.md) verified custom gzip dumps on Linux and macOS.
+  Mac Restore reported success despite ownership errors for gzip and zstd (PoC-04).
 - The community procedure to restore on a new server uses `pg_restore
   --single-transaction --clean --if-exists` on a blank database [11] (REPORTED).
 - "Optimize" is equivalent to `vacuumdb` and `reindexdb` [5][11].
@@ -137,12 +136,12 @@ Other relevant facts:
 
 | Claim | Status | Source |
 |---|---|---|
-| Everyone taking part in collaboration must use DaVinci Resolve Studio | VERIFIED for Resolve 15 [5]; to be confirmed for 21 (PoC-07, not run) | Manual [5] |
+| Everyone taking part in collaboration must use DaVinci Resolve Studio | VERIFIED for Resolve 15 [5]; to be confirmed for 21 (PoC-07 used Studio only) | Manual [5] |
 | Collaboration uses bin, timeline and clip locking, and a built-in chat ("Collaboration Chat") | VERIFIED [5] | Manual |
 | Each collaborator's name is set by each workstation ("Customizing Your Collaborator Identification"); it is not an authenticated identity | VERIFIED [5] | Manual |
 | Since Resolve 15.2 the link between clients uses a port between 50059 and 50314 (it increments if 50059 is busy); before 15.2 it was 56789 | REPORTED | Blackmagic support on the forum [7] |
 | The connection between collaborators is client to client; a successful login to the library does not prove that the direct link works | REPORTED | [7][8] and a third-party guide for 21.1 [24] |
-| Clients must be on the same subnet | REPORTED by support on the forum [7]; the Resolve 15 manual says they can also be on different subnets [5] | Contradiction: PoC-08 did not test collaboration and PoC-07 has not run |
+| Clients must be on the same subnet | REPORTED by support on the forum [7]; the Resolve 15 manual says they can also be on different subnets [5] | Contradiction: PoC-08 did not test collaboration and PoC-07 used SSH forwards |
 | Resolve 21.1.1 "fixed multi-user collaboration connectivity issues" | VERIFIED | Release notes [2] |
 | The library must be on a server that is never shut down or suspended | VERIFIED [5] | Manual |
 
@@ -150,7 +149,7 @@ Architecture conclusion: the server only needs to serve PostgreSQL on 5432. Coll
 traffic on 50059-50314 travels between workstations. Studio Server publishes 50059 on its
 container and describes it as "collaboration chat" [18]; with the current evidence that has no
 effect, because the chat does not go through the server. To be confirmed with a traffic capture
-in PoC-07, which has not run.
+in PoC-07. The 21.2.2 test observed listeners on 50059 and 50060 and a handshake via SSH.
 
 ## 10. WireBear's Studio Server
 
@@ -201,7 +200,7 @@ the same as open source. sqsolve is designed only from these public functional d
 | Restore | Onto the active database, with a warning to quit Resolve | Always into a new database, verification and then swap; the previous state is kept to revert |
 | Backup verification | Not documented | SHA-256 checksum, index read and periodic test restore with row counts |
 | Hooks | BASH scripts inside the server container | Webhooks; no hooks (isolated hooks are a roadmap item, `docs/20-roadmap.md`) |
-| Audit log and per-person access | Paid edition (v3) | Included and free (per-person credentials not validated with Resolve, PoC-01 step 5) |
+| Audit log and per-person access | Paid edition (v3) | Included and free (member login verified on Linux, 21.2.2) |
 | Port 50059 | Published | Not published (collaboration goes between workstations) |
 | License | Closed | AGPL-3.0-only |
 
@@ -247,10 +246,10 @@ administration.
 | H-03 | Resolve 18 to 20 were used with PostgreSQL 13; their compatibility with 18 is not documented | INVESTIGATE (PoC-02, not run) | Compatibility matrix |
 | H-04 | Resolve 17 and earlier do not work with PostgreSQL 12+ | REPORTED | Out of support |
 | H-05 | Resolve creates the schema with "Create"; minimum privileges unknown | VERIFIED for Studio 21.1.1 on Linux (PoC-01): "Create" with a `CREATEDB` role, daily use without `CREATEDB`; "Connect" does not initialize an empty database | Library creation, roles |
-| H-06 | `.resolve.backup` format compatible with `pg_dump -Fc` | REPORTED, INVESTIGATE (PoC-04 steps 1 and 2, not run) | Backup format |
+| H-06 | `.resolve.backup` format compatible with `pg_dump -Fc` | VERIFIED for Studio 21.2.2 gzip archives, direct restores had errors | Backup format |
 | H-07 | `.resolvedbkey` is XML with connection data | REPORTED, INVESTIGATE (PoC-05, not run) | Keys module |
-| H-08 | Client-to-client collaboration on 50059-50314 | REPORTED, INVESTIGATE (PoC-07, not run) | Ports, documentation |
-| H-09 | Collaboration requires Studio | VERIFIED on 15, to be confirmed on 21 (PoC-07, not run) | Documentation |
+| H-08 | Client-to-client collaboration on 50059-50314 | VERIFIED on 50059 and 50060 over SSH in Studio 21.2.2 | Ports, documentation |
+| H-09 | Collaboration requires Studio | VERIFIED on 15, to be confirmed on 21 (PoC-07 used Studio only) | Documentation |
 | H-10 | Projects opened in 21.x do not open in 20.3.2 | VERIFIED | Upgrade window |
 | H-11 | The collaborator identity in Resolve is not authenticated | VERIFIED | Authorization: by connection only |
 | H-12 | Resolve does not allow choosing the port | REPORTED, INVESTIGATE (PoC-08 tried only 5432) | Deployment |

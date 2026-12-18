@@ -17,6 +17,7 @@ release is in `CHANGELOG.md` and the known issues of the current release are in 
 | 1.2.3 | 2026-11-10 | Fixes from the repository audit of 2026-11-10 |
 | 1.2.4 | 2026-11-13 | Fixes for the known issues of 1.2.3 and from the repository audit of 2026-11-12 |
 | 1.2.5 | 2026-11-13 | The rebuilt PostgreSQL 18.6 image (base of the sqsolve image and of the compose file) |
+| 1.2.6 | 2026-12-17 | Maintenance confirmation and restore guidance for Resolve Studio 21.2.2, PostgreSQL 18.7 and Go 1.27.5 security fixes |
 
 ## 2. Next
 
@@ -30,8 +31,8 @@ In order of priority:
    library in maintenance until an administrator releases it.
 3. **Migration from another server (RF-ACT-06, CU-30).** List PostgreSQL 15 libraries, dump them
    with the matching client version, import with L2 verification and create their roles.
-4. **The Resolve validation that is missing** (`14-compatibility.md` §2.1). Per-person
-   credentials are validated before work starts on the collaborator portal.
+4. **The Resolve validation that is missing** (`14-compatibility.md` §2.1). The 21.2.2 run covered
+   member login and editing. Check object ownership before work starts on the collaborator portal.
 5. **Local templates (RF-BIB-02, E2).** Create libraries without going through Resolve, as the
    supported replacement for the discarded empty-database strategy.
 6. **Collaborator portal (RF-ACC-08, RF-USR-05)**, limited to the libraries granted to each
@@ -42,7 +43,7 @@ In order of priority:
    `.resolvedbkey` access keys (RF-ACC-07), schedulable maintenance, PITR (RF-RES-16), OIDC,
    WebAuthn, the PostgreSQL major-version wizard (RF-ACT-05) and an external server mode.
 
-The non-functional requirements that 1.2.5 does not meet or has no evidence for are marked in
+The non-functional requirements that 1.2.6 does not meet or has no evidence for are marked in
 `04-requirements.md` §2.
 
 ## 3. Priorities

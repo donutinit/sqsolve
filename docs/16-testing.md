@@ -5,16 +5,16 @@
 What runs and where. "In CI" means it gates every pull request and every published image
 (`docs/17` §4); "not in place" means there is no such test, whatever the other columns say.
 
-| Level | What it covers | Tool | Where it runs | Status (1.2.5) |
+| Level | What it covers | Tool | Where it runs | Status (1.2.6) |
 |---|---|---|---|---|
 | Unit | Pure functions and services with test doubles | `go test` | Every change, CI | In CI, with `-race`, on Go 1.26 and 1.27 |
 | Properties and fuzzing | Identifier validators, cron parser, retention, encryption, CIDRs, display names | `testing.F` | CI (short fuzz), nightly (long fuzz) | In CI: the seeds with the tests and every target for 10 s (`make fuzz`); nightly 5 min each (`fuzz.yml`). Import paths have table tests, not a fuzz target |
 | Integration | Services against real PostgreSQL 18, real SQLite, real `pg_dump`/`pg_restore` | `go test` with throwaway clusters (`internal/testpg`) | CI | In CI (PostgreSQL 18 from PGDG, `SQSOLVE_REQUIRE_PG=1`) |
 | Contract | API responses against `api/openapi.yaml` | `kin-openapi` | CI | Not in place: there is no `api/openapi.yaml`. `internal/api` tests the request contract instead (authentication, scopes, CSRF, JSON framing, problem documents and their status) |
-| End to end | UI flows in a browser | `chromedp` against the full Compose | CI | Not in place: no browser tests. `test/compose_e2e.py` drives the real image over HTTP, without a browser (CI `smoke`) |
+| End to end | UI flows in a browser | `chromedp` against the full Compose | CI | No browser tests in CI. `test/compose_e2e.py` drives the real image over HTTP (CI `smoke`). A [local Chrome check](acceptance/resolve-21.2.2.md#patch-126) covered the maintenance dialog |
 | Faults and recovery | Outages, full disk, missing volumes, PostgreSQL down | `make scenarios`, failpoints and models in the Go tests | CI | Partly: `make scenarios` in CI (real PostgreSQL and server, processes killed mid-job, PostgreSQL down, folders without permission); recovery and pair writes stopped at every step and under a power-loss model; audit and filesystem write failures injected; failures of PostgreSQL, of `pg_dump` and of a page template simulated in the Go tests (§4). No Docker-level kills (§4) |
 | Security | Static analysis, vulnerabilities, web scanning, authorization | `govulncheck`, `gosec`, OWASP ZAP, matrix tests | CI | `govulncheck` in CI (source and the binary of the image). `gosec` and ZAP are not in place (ZAP was run by hand for 1.0, `08`, "Security review of 1.0"). Authorization tested per action and per job type, not as one matrix |
-| Resolve compatibility | Real Resolve behaviour, including the export kit (`22` §6) | Guided manual script (`14-compatibility.md` §4) | Diego's workstations | Manual, on Linux only: done for 1.0, and replace and revert again for 1.2.2 |
+| Resolve compatibility | Real Resolve behaviour, including the export kit (`22` §6) | Guided manual script (`14-compatibility.md` §4) | Diego's workstations | Linux for 1.0 and 1.2.2, then a partial run on macOS and Linux with Studio 21.2.2 |
 | Acceptance | Criteria AC-01 to AC-11 | Script in §8, part automated and part manual | Before each release | Manual; recorded for 1.0 (`docs/acceptance/1.0.md`) and, for the update, recovery and restore checks of 1.2.2, `docs/acceptance/1.2.2.md` |
 | Performance | Page and backup times | `go test -bench`, synthetic loads | Before each release | Not in place: there are no benchmarks |
 
@@ -203,8 +203,8 @@ imports `internal/testpg`.
   matrix of PostgreSQL 16, 17 and 18, which only matters for an external server mode (a direction
   in `20-roadmap.md`).
 - Manual: the script in `14-compatibility.md` §4 with Resolve on Windows or macOS and Linux. It
-  asks for its results in `docs/compat/`, which does not exist: the Linux runs so far are in
-  `docs/poc/` and `docs/acceptance/`, and macOS and Windows have not been run.
+  was partly run on [macOS and Linux](acceptance/resolve-21.2.2.md). See the [release note
+  review](compat/21.2.2.md). Windows remains open.
 
 ## 7. Performance
 
@@ -213,7 +213,7 @@ Targets, with no measurement in place (there are no benchmarks):
 - Libraries page and catalog with 50 libraries and 5000 backups: p95 under 300 ms (RNF-USA-05).
 - Start with a large catalog: under 5 s.
 - Backup and restore: times per size, recorded on each release to detect regressions, with
-  reference values from PoC-10, which has not been run. No times are recorded.
+  reference values from PoC-10. One small sample is recorded in the 21.2.2 run.
 
 ## 8. 1.0 acceptance script
 
