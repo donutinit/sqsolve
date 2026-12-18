@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/donutinit/sqsolve/internal/core"
 )
 
 // The address the workstations use is checked before the administrator is
@@ -42,5 +44,31 @@ func TestSetupChecksTheAddressBeforeCreatingTheAdministrator(t *testing.T) {
 	}
 	if got := a.Svc.Settings(ctx); got.AdvertisedHost != "192.168.1.10" || got.InstanceName != "Studio" || got.DefaultPolicy.Cron != "0 2 * * *" {
 		t.Fatalf("settings of the setup were not stored: %+v", got)
+	}
+}
+
+// The setup keeps a day of backups every 15 minutes in the activity-based
+// mode, and the last 10 with a cron preset.
+func TestSetupRetentionFollowsTheMode(t *testing.T) {
+	ctx := context.Background()
+	for preset, want := range map[string]core.Policy{
+		"activity": {Mode: core.ModeActivity, Cron: "*/15 * * * *", KeepLast: 96},
+		"daily":    {Mode: core.ModeCron, Cron: "0 2 * * *", KeepLast: 10},
+		"every4h":  {Mode: core.ModeCron, Cron: "0 */4 * * *", KeepLast: 10},
+	} {
+		t.Run(preset, func(t *testing.T) {
+			a, srv := sqliteApp(t)
+			a.PrepareInstallCode(ctx)
+			b := newBrowser(t, srv)
+			form := url.Values{"csrf": {csrf(t, b.page("/setup"))}, "code": {a.InstallCode()}, "username": {"diego"}, "password": {jobsAdminPass},
+				"password2": {jobsAdminPass}, "host": {"192.168.1.10"}, "name": {"Studio"}, "preset": {preset}}
+			if _, loc, _ := b.do("POST", "/setup", form); loc != "/setup/kit" {
+				t.Fatalf("setup: %s", loc)
+			}
+			got := a.Svc.Settings(ctx).DefaultPolicy
+			if got.Mode != want.Mode || got.Cron != want.Cron || got.KeepLast != want.KeepLast || got.KeepDaily != 14 || got.KeepWeekly != 8 || got.KeepMonthly != 12 {
+				t.Fatalf("default policy %+v", got)
+			}
+		})
 	}
 }

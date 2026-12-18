@@ -305,7 +305,7 @@ func TestAPIBackupPolicy(t *testing.T) {
 		return p
 	}
 	def := get()
-	if def.Mode != core.ModeActivity || def.CheckMinutes != 15 || def.Cron != "*/15 * * * *" || def.KeepLast != 10 || def.MinVerified != 1 || !def.Enabled {
+	if def.Mode != core.ModeActivity || def.CheckMinutes != 15 || def.Cron != "*/15 * * * *" || def.KeepLast != core.KeepLastActivity || def.MinVerified != 1 || !def.Enabled {
 		t.Fatalf("default policy: %+v", def)
 	}
 	const valid = `"enabled":true,"mode":"cron","cron":"0 3 * * *","timezone":"UTC"`

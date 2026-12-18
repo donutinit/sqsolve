@@ -140,7 +140,7 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		if n := strings.TrimSpace(r.FormValue("name")); n != "" {
 			st.InstanceName = n
 		}
-		st.DefaultPolicy.Mode, st.DefaultPolicy.CheckMinutes = core.ModeCron, 15
+		st.DefaultPolicy.Mode, st.DefaultPolicy.CheckMinutes, st.DefaultPolicy.KeepLast = core.ModeCron, 15, core.KeepLastCron
 		switch r.FormValue("preset") {
 		case "workdays":
 			st.DefaultPolicy.Cron = "0 9-21/4 * * 1-6"
@@ -149,7 +149,7 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		case "daily":
 			st.DefaultPolicy.Cron = "0 2 * * *"
 		default:
-			st.DefaultPolicy.Mode, st.DefaultPolicy.Cron = core.ModeActivity, core.ActivityCron(15)
+			st.DefaultPolicy.Mode, st.DefaultPolicy.Cron, st.DefaultPolicy.KeepLast = core.ModeActivity, core.ActivityCron(15), core.KeepLastActivity
 		}
 	}); err != nil {
 		back(humanError(err))

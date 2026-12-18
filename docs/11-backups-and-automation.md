@@ -180,12 +180,20 @@ When the volume cannot be measured, the operation is tried anyway.
 Per-library policy:
 
 ```
-keep_last      = 10   # the N most recent with state ok, not counting pre_restore ones
+keep_last      = 96   # the N most recent with state ok, not counting pre_restore ones
 keep_daily     = 14   # the most recent of each of the last N days
 keep_weekly    = 8    # the most recent of each of the last N ISO weeks
 keep_monthly   = 12   # the most recent of each of the last N months
 min_verified   = 1    # never end up with fewer than N backups with a correct L1 or L2 verification
 ```
+
+These are the factory values of the activity-based mode: 96 backups are one full day of changes
+every 15 minutes, and more days when nobody works around the clock. The setup wizard sets
+`keep_last = 10` for its cron presets. Up to 1.3.0 the factory value was 10 in both modes, which
+at 15 minutes is two and a half hours; an installation keeps the numbers it has stored, and each
+library the policy it has, until an administrator changes them.
+
+A day, week or month counts only if it has a backup: a library nobody touches keeps its last ones.
 
 A library gets a policy of its own when it becomes active (the default policy of Settings,
 General, unless one was saved before, §10), when it is restored as new (a copy of the policy of

@@ -1,6 +1,8 @@
 # ADR 0022. Activity-based backups
 
-**Status:** Accepted (2026-10-19). Requested by Diego.
+**Status:** Accepted (2026-10-19). Requested by Diego. Since 1.3.1 the mark also carries
+`pg_stat_bgwriter.stats_reset` (`docs/07` §7): a crash of PostgreSQL clears the counters without
+setting the `stats_reset` of the database, so it could be read as "no changes".
 
 **Context.** A cron schedule backs up at fixed hours: at night when nobody worked and nothing
 changed, and only once a day when a colorist spent eight hours touching the project. Diego wants

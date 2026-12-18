@@ -262,12 +262,17 @@ Activity mark (ADR 0022), to know whether a library changed since its last backu
 its tables:
 
 ```sql
-SELECT datname, tup_inserted + tup_updated + tup_deleted, COALESCE(stats_reset::text, '')
+SELECT datname, tup_inserted + tup_updated + tup_deleted, COALESCE(stats_reset::text, ''),
+       COALESCE((SELECT (extract(epoch FROM b.stats_reset) * 1000000)::bigint::text
+                 FROM pg_stat_bgwriter b), '')
 FROM pg_stat_database WHERE datname IS NOT NULL;
 ```
 
 Two equal marks mean that no row was written between one and the other. `stats_reset` is part of
-the mark so that a statistics reset is never read as "no changes".
+the mark so that a statistics reset is never read as "no changes". A crash of the server or of
+one backend also sets the counters back to 0 but leaves that `stats_reset` empty; the one of
+`pg_stat_bgwriter` moves on every such loss and not on a clean restart, so it is part of the mark
+too (checked with PostgreSQL 18.7 on 2026-12-18).
 
 ## 8. Maintenance and connection rules
 

@@ -671,11 +671,19 @@ func ParseCIDR(s string) (string, error) {
 	return "", fmt.Errorf("SQS-L020 invalid network: %q", s)
 }
 
-// ActivityMark summarizes the writes a database has received since its
-// statistics were last reset: rows inserted, updated and deleted, plus the
-// reset time so a reset never reads as "unchanged". It only reads
-// pg_stat_database (docs 07 §7); two equal marks mean no row changed in
-// between. Empty when the database is unknown.
+// activityMarkColumns summarize the writes a database has received since its
+// statistics were last reset: rows inserted, updated and deleted, the reset
+// time of its own counters, and when the server last lost all of them. A
+// crash (of the server or of one backend) sets every counter back to 0 and
+// leaves the reset time of the database empty, so two crashes with writes in
+// between read the same; the reset time of pg_stat_bgwriter moves on each of
+// them and not on a clean restart.
+const activityMarkColumns = `tup_inserted + tup_updated + tup_deleted, COALESCE(stats_reset::text, ''),
+		COALESCE((SELECT (extract(epoch FROM b.stats_reset) * 1000000)::bigint::text FROM pg_stat_bgwriter b), '')`
+
+// ActivityMark returns the activity mark of a database. It only reads
+// statistics of the server (docs 07 §7); two equal marks mean no row changed
+// in between. Empty when the database is unknown.
 func (c *Client) ActivityMark(ctx context.Context, db string) (string, error) {
 	marks, err := c.ActivityMarks(ctx)
 	if err != nil {
@@ -690,20 +698,19 @@ func (c *Client) ActivityMarks(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := p.Query(ctx, `SELECT datname, tup_inserted + tup_updated + tup_deleted, COALESCE(stats_reset::text, '')
-		FROM pg_stat_database WHERE datname IS NOT NULL`)
+	rows, err := p.Query(ctx, `SELECT datname, `+activityMarkColumns+` FROM pg_stat_database WHERE datname IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string]string{}
 	for rows.Next() {
-		var name, reset string
+		var name, reset, lost string
 		var tup int64
-		if err := rows.Scan(&name, &tup, &reset); err != nil {
+		if err := rows.Scan(&name, &tup, &reset, &lost); err != nil {
 			return nil, err
 		}
-		out[name] = activityMark(tup, reset)
+		out[name] = activityMark(tup, reset, lost)
 	}
 	return out, rows.Err()
 }
@@ -713,14 +720,15 @@ func (c *Client) ActivityMarks(ctx context.Context) (map[string]string, error) {
 func ActivityMarkFrom(ctx context.Context, q interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }) (string, error) {
-	var reset string
+	var reset, lost string
 	var tup int64
-	err := q.QueryRow(ctx, `SELECT tup_inserted + tup_updated + tup_deleted, COALESCE(stats_reset::text, '')
-		FROM pg_stat_database WHERE datname = current_database()`).Scan(&tup, &reset)
+	err := q.QueryRow(ctx, `SELECT `+activityMarkColumns+` FROM pg_stat_database WHERE datname = current_database()`).Scan(&tup, &reset, &lost)
 	if err != nil {
 		return "", err
 	}
-	return activityMark(tup, reset), nil
+	return activityMark(tup, reset, lost), nil
 }
 
-func activityMark(tup int64, reset string) string { return fmt.Sprintf("%d@%s", tup, reset) }
+func activityMark(tup int64, reset, lost string) string {
+	return fmt.Sprintf("%d@%s@%s", tup, reset, lost)
+}

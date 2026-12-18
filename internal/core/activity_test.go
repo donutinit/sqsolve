@@ -69,6 +69,70 @@ func TestBackupByActivity(t *testing.T) {
 	}
 }
 
+// A crash of PostgreSQL sets its counters back to 0. A library backed up
+// after one crash, then written, then cut by another crash had the mark of
+// that backup again, and the gate took the new rows for "no changes". A
+// clean restart keeps the counters and does not open the gate.
+func TestActivityGateAfterCrashes(t *testing.T) {
+	e := newQuietEnv(t)
+	ctx := e.ctx
+	l, pass := e.createActive("crashes")
+	pol, _ := e.svc.Policy(ctx, l.ID)
+	pol.Mode, pol.CheckMinutes = core.ModeActivity, 15
+	if err := e.svc.SetPolicy(ctx, admin, l.ID, pol); err != nil {
+		t.Fatal(err)
+	}
+	back := func() {
+		t.Helper()
+		e.c.Restart(t)
+		deadline := time.Now().Add(20 * time.Second)
+		for e.svc.PG.Ping(ctx) != nil {
+			if time.Now().After(deadline) {
+				t.Fatal("sqsolve did not reach PostgreSQL again")
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	backup := func() {
+		t.Helper()
+		j, err := e.svc.BackupNow(ctx, admin, l.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.wait(j, jobs.Succeeded)
+		if run, why := e.svc.BackupGate(ctx, l.ID); run {
+			t.Fatalf("gate open right after a backup: %s", why)
+		}
+	}
+	e.firstBackup(l)
+	e.c.Crash()
+	back()
+	if run, _ := e.svc.BackupGate(ctx, l.ID); !run {
+		t.Fatal("gate closed after a crash that lost the counters")
+	}
+	backup()
+	rows := e.count(l.OwnerRole, pass, l.DBName, "SM_Project")
+	w := e.connect(l.OwnerRole, pass, l.DBName)
+	if _, err := w.Exec(ctx, `INSERT INTO "SM_Project"(name) VALUES ('between crashes')`); err != nil {
+		t.Fatal(err)
+	}
+	w.Close(ctx)
+	e.c.Crash()
+	back()
+	if n := e.count(l.OwnerRole, pass, l.DBName, "SM_Project"); n != rows+1 {
+		t.Fatalf("%d projects after the second crash, want %d", n, rows+1)
+	}
+	if run, why := e.svc.BackupGate(ctx, l.ID); !run {
+		t.Fatalf("gate closed with a row written between two crashes: %s", why)
+	}
+	backup()
+	e.c.Stop()
+	back()
+	if run, why := e.svc.BackupGate(ctx, l.ID); run {
+		t.Fatalf("gate open after a clean restart without changes: %s", why)
+	}
+}
+
 // A blocked backup (SQS-B045 while its path cannot be checked, SQS-B043
 // while it is not valid) is not read, so it does not hold the activity gate:
 // the gate compares with the newest verified backup of the live database

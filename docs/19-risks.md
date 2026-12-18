@@ -1,7 +1,7 @@
 # 19. Risks
 
 Probability (P) and impact (I): H high, M medium, L low. Reviewed with each release; this review
-is for 1.3.0 (2026-12-17).
+is for 1.3.1 (2026-12-18).
 
 ## 1. Technical and compatibility
 
@@ -61,10 +61,10 @@ and report success. Restore copies with sqsolve.
 
 ## 5. Known issues
 
-Behavior of 1.3.0 that is known to be wrong or weaker than it should be. None of them affects the
+Behavior of 1.3.1 that is known to be wrong or weaker than it should be. None of them affects the
 safety of backups, restores or recovery. Other documents cite them by ID.
 
-| ID | Behavior in 1.3.0 | Effect |
+| ID | Behavior in 1.3.1 | Effect |
 |---|---|---|
 | K-21 | The error and the log of a backup, import, verification or restore job can carry the output of `pg_dump` or `pg_restore` (database and role names, the socket path), and every role can read job pages and `GET /api/v1/jobs/{id}/logs` (`08-security.md` §5). The export from a backup stores a short coded error since 1.3.0 (`SQS-B092` to `SQS-B095`) | Internal names can be shown to a viewer; no secret is |
 | K-22 | When reconciliation at a start adopts the database of a `missing` library that is on the server again, it records the library `active` before the rewrite of `pg_hba.conf` at the end of that start (creation, restore as new, recreate, recovery from the trash and the initialization window wait for the lines since 1.3.0) | A workstation that connects in that moment of the start is refused once |

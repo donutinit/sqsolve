@@ -279,6 +279,18 @@ func (c *Cluster) Stop() {
 	c.cmd = nil
 }
 
+// Crash stops the server without a shutdown checkpoint, as a power cut or a
+// killed container would; Restart then runs crash recovery. Only our own
+// child is signalled.
+func (c *Cluster) Crash() {
+	if c.cmd == nil || c.cmd.Process == nil {
+		return
+	}
+	c.cmd.Process.Signal(syscall.SIGQUIT)
+	c.cmd.Wait()
+	c.cmd = nil
+}
+
 // Restart stops and starts the same cluster again.
 func (c *Cluster) Restart(t testing.TB) {
 	c.Stop()

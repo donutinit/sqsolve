@@ -5,6 +5,30 @@ from here (`.github/workflows/release.yml`).
 
 ## [Unreleased]
 
+## [1.3.1] 2026-12-18
+
+Activity-based backups: a change is never taken for "no changes" after a crash of PostgreSQL, and
+new installations keep a full day of backups every 15 minutes.
+
+- Activity-based backups after a crash of PostgreSQL. A crash sets the counters of the activity
+  mark back to 0, and the mark did not show it: a library backed up after one crash, written, and
+  cut by another before its next check was taken for unchanged until somebody wrote again. The
+  mark now changes with every loss of the counters, and not with a clean restart.
+- New installations keep the 96 most recent backups in the activity-based mode, a full day of
+  changes every 15 minutes, instead of 10, which covered two and a half hours. The cron presets of
+  the setup wizard keep 10. Nothing stored changes: to get the day, set "Latest" to 96 in the
+  Schedule tab of each library, and in Settings, General for the new ones.
+
+**Upgrade**. With the `1` tag, `docker compose pull` and `docker compose up -d` (TrueNAS: Update).
+No catalog migration, and the PostgreSQL image is the same as in 1.2.6 and 1.3.0
+(`postgres:18.7-trixie`). The activity mark has a new format, so each library in the
+activity-based mode takes one backup at its first check even if nothing changed. Coming from 1.2.6
+or earlier, read the upgrade notes of 1.3.0 too: every replace and revert now leaves the library
+locked until an administrator reopens it.
+
+**Rollback**. Image `1.3.0`; there is no schema change. Libraries in the activity-based mode take
+one more backup at their first check.
+
 ## [1.3.0] 2026-12-18
 
 Stabilization release before maintenance mode. It enforces what 1.2.6 asked for after a replace

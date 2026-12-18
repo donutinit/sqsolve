@@ -80,12 +80,20 @@ type Settings struct {
 	Extra               map[string]any `json:"extra,omitempty"`
 }
 
+// How many of the most recent backups the factory policies keep. In activity
+// mode, 96 are one day of changes every 15 minutes; in cron mode, where a
+// backup is taken hours apart, the daily ones already cover more than that.
+const (
+	KeepLastActivity = 96
+	KeepLastCron     = 10
+)
+
 // DefaultSettings for a new installation.
 func DefaultSettings(tz string) Settings {
 	return Settings{
 		DefaultPolicy: Policy{
 			Enabled: true, Mode: ModeActivity, CheckMinutes: 15, Cron: ActivityCron(15), Timezone: tz,
-			KeepLast: 10, KeepDaily: 14, KeepWeekly: 8, KeepMonthly: 12, MinVerified: 1,
+			KeepLast: KeepLastActivity, KeepDaily: 14, KeepWeekly: 8, KeepMonthly: 12, MinVerified: 1,
 		},
 		InitWindowMinutes:   60,
 		TrashDays:           30,

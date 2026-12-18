@@ -84,7 +84,8 @@ One form in four numbered parts, then the recovery kit:
    shown in the next part.
 4. **Default backups**: activity-based every 15 minutes (the default), daily at 02:00, every 4 h
    from 09:00 to 21:00 Monday to Saturday, or every 4 h. Retention starts at the default (last
-   10, 14 daily, 8 weekly, 12 monthly); the schedule and the retention are changed later in
+   96 in the activity-based mode or 10 in the others, 14 daily, 8 weekly, 12 monthly); the
+   schedule and the retention are changed later in
    Settings, General.
 5. **Recovery kit**, on its own page after the account is created: download and a required
    checkbox "I saved it outside this server".

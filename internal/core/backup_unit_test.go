@@ -356,7 +356,13 @@ func TestApplyRetentionDeletesExpired(t *testing.T) {
 // cleaned. Once a policy is saved for it, retention applies that policy.
 func TestRetentionKeepsTheBackupsOfALibraryWithoutItsOwnPolicy(t *testing.T) {
 	e := newBkEnv(t)
-	def := DefaultSettings("UTC").DefaultPolicy
+	// Ten recent backups, so the policy expires some of the 30.
+	st := DefaultSettings("UTC")
+	st.DefaultPolicy.KeepLast = 10
+	if err := e.svc.SaveSettings(e.ctx, bkActor, st); err != nil {
+		t.Fatal(err)
+	}
+	def := st.DefaultPolicy
 	own := e.library("own", StatePurged)
 	if _, err := e.svc.DB.ExecContext(e.ctx, `INSERT INTO backup_policies(library_id, enabled, schedule_cron, timezone, keep_last, keep_daily, keep_weekly, keep_monthly,
 		min_verified, mode, check_minutes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, own.ID, def.Enabled, def.Cron, def.Timezone,
