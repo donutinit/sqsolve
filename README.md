@@ -89,8 +89,9 @@ Linux](docs/acceptance/resolve-21.2.2.md) was tested with PostgreSQL 18.7 in a s
 Two workstations connected with different credentials, exchanged chat messages, observed bin
 locking and saved edits. With 1.3.0 a library stays locked after a replace or revert until an
 administrator reopens it; the [1.3.0 acceptance](docs/acceptance/1.3.0.md) checked it with both
-workstations, together with the upgrade from 1.2.6 and the rollback. Windows, the free edition
-and direct LAN collaboration remain untested.
+workstations and on the TrueNAS test NAS with a workstation on the LAN, together with the upgrade
+from 1.2.6 and the rollback. Windows, the free edition and direct LAN collaboration remain
+untested.
 
 **Save and close projects before maintenance**, even if existing sessions will stay open.
 For a copy, use **Restore as new** in sqsolve. Resolve's own Restore reported success despite

@@ -285,8 +285,9 @@ From a backup's page, "Restore":
 "Locked after restore" in the list, on its page and on the dashboard, and no workstation can
 connect to it, so none can save old edits into the restored data. A workstation that tries to
 save meanwhile shows "Critical Error Saving Project" and cannot close the project until the
-library is reopened: quit Resolve there, forcing it to quit if the message comes back (Resolve
-Studio 21.2.2, [1.3.0 acceptance](../acceptance/1.3.0.md)). A workstation that did not try to
+library is reopened: quit Resolve there, forcing it to quit if the message comes back. Its
+"Export Changes & Reload" fails too, so the edits it had not saved are lost (Resolve Studio
+21.2.2, [1.3.0 acceptance](../acceptance/1.3.0.md)). A workstation that did not try to
 save shows nothing, and its first save after the reopening writes its old edits into the restored
 data, so ask every workstation. Backups, another replacement or revert, delete and export keep
 working, and a restart of sqsolve does not reopen it. Once every workstation has closed the

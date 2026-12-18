@@ -20,7 +20,8 @@ or revert and fixes the known issues of 1.2.6 (K-03, K-12 to K-20).
   reopening is audited and gives `LOGIN` back only to active credentials. The lock survives
   restarts, cuts and failures, a delete and recover, and a recreate. Backups, a later replace or
   revert, delete and export keep working while it is locked. Checked with Resolve Studio 21.2.2
-  on macOS and Linux (`docs/acceptance/1.3.0.md`): a workstation that saves during the lock
+  on macOS and Linux, and on TrueNAS with a workstation on the LAN
+  (`docs/acceptance/1.3.0.md`): a workstation that saves during the lock
   shows "Critical Error Saving Project" and cannot close the project until the reopening, so it
   has to quit Resolve; the library page says so. The reopening still rests on the
   administrator's word: a workstation that kept a project open without saving wrote its old

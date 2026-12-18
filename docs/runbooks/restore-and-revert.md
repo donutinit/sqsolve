@@ -120,9 +120,11 @@ What Resolve Studio 21.2.2 did on macOS and Linux in the 1.3.0 acceptance
 "Critical Error Saving Project" ("Reload Current", "Export Changes & Reload"), although the save
 call of its scripting API returned success. "Reload Current" then gave "Unable to Open Project",
 and closing the project brought the first message back, so that workstation cannot close the
-project until the library is reopened. A workstation that did not try to save during the lock
-showed nothing at all, and its first save after the reopening wrote its old edits into the
-restored data.
+project until the library is reopened. "Export Changes & Reload" failed too ("Unable to Export
+Project", no file written), so the edits that workstation had not saved cannot be kept from
+there. The same happened on TrueNAS with a workstation on the LAN. A workstation that did not try
+to save during the lock showed nothing at all, and its first save after the reopening wrote its
+old edits into the restored data.
 
 1. Make sure every workstation closed the projects of this library, or quit Resolve, since the
    restore. sqsolve cannot check this. A workstation showing "Critical Error Saving Project" cannot

@@ -413,7 +413,9 @@ during the lock returns success to the scripting API but fails ("not permitted t
 Resolve log) and shows "Critical Error Saving Project"; "Reload Current" then fails with "Unable to
 Open Project" and closing the project brings the first message back, so that workstation has to
 quit Resolve. A workstation that kept a project open without saving during the lock shows nothing,
-and its first save after the reopening wrote its old edits into the restored data.
+and its first save after the reopening wrote its old edits into the restored data. On 2026-12-18
+the same happened on TrueNAS 25.10.7 with a Linux workstation on the LAN, where "Export Changes &
+Reload" failed too ("Unable to Export Project").
 
 Seen on screen on 2026-10-26 (acceptance 1.2.2, Resolve 21.1.1 on Linux): Resolve shows no
 dialog, its next save writes its pending changes into the restored database (or fails on a

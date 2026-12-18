@@ -144,21 +144,27 @@ func TestServeRefusesAnotherUser(t *testing.T) {
 
 // K-03 (ADR 0032): `sqsolve restore --replace` says whether it queued a job
 // or joined the same replacement already queued or running, and that a
-// replacement leaves the library locked (ADR 0031).
+// replacement leaves the library locked (ADR 0031). With --wait the queued
+// line carries the job title and is printed once.
 func TestRestoreNote(t *testing.T) {
 	before := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	lock := "When it succeeds the library stays locked: reopen it in the panel (Danger zone) or the API once every workstation closed its projects.\n"
 	for _, c := range []struct {
 		name string
 		j    jobs.Job
+		wait bool
 		want string
 	}{
-		{"queued now", jobs.Job{ID: "J1", Type: core.JobRestoreReplace, State: jobs.Queued, CreatedAt: before}, "Job J1 queued.\n" + lock},
-		{"joined running", jobs.Job{ID: "J2", Type: core.JobRestoreReplace, State: jobs.Running, CreatedAt: before.Add(-time.Second)},
+		{"queued now", jobs.Job{ID: "J1", Type: core.JobRestoreReplace, State: jobs.Queued, CreatedAt: before}, false, "Job J1 queued.\n" + lock},
+		{"joined running", jobs.Job{ID: "J2", Type: core.JobRestoreReplace, State: jobs.Running, CreatedAt: before.Add(-time.Second)}, true,
 			"The same replacement is already running as job J2; this request joined it and queued nothing.\n" + lock},
-		{"as new", jobs.Job{ID: "J3", Type: core.JobRestoreNew, State: jobs.Queued, CreatedAt: before.Add(time.Second)}, "Job J3 queued.\n"},
+		{"as new", jobs.Job{ID: "J3", Type: core.JobRestoreNew, State: jobs.Queued, CreatedAt: before.Add(time.Second)}, false, "Job J3 queued.\n"},
+		{"as new, waiting", jobs.Job{ID: "J4", Type: core.JobRestoreNew, Title: "Restore as a new library", State: jobs.Queued, CreatedAt: before},
+			true, "Job J4 queued (Restore as a new library).\n"},
+		{"replace, waiting", jobs.Job{ID: "J5", Type: core.JobRestoreReplace, Title: "Replace the contents", State: jobs.Queued, CreatedAt: before},
+			true, "Job J5 queued (Replace the contents).\n" + lock},
 	} {
-		if got := restoreNote(&c.j, before); got != c.want {
+		if got := restoreNote(&c.j, before, c.wait); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}

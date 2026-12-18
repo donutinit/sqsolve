@@ -16,13 +16,13 @@ upgrade. The matrix uses "Verified" for the checks that passed.
 sqsolve does not check a library's declared Resolve version against this matrix; showing
 the matrix in the panel is a roadmap item (`docs/20-roadmap.md`).
 
-## 2. Matrix as of 2026-12-17 (sqsolve 1.2.5 application code)
+## 2. Matrix as of 2026-12-18 (sqsolve 1.2.5 application code)
 
 ### 2.1 DaVinci Resolve
 
 | Version | Level | Basis for the decision |
 |---|---|---|
-| Studio 21.2.2 on macOS and Linux | Verified for the listed checks | Build 9, PostgreSQL 18.7. [Two workstations](acceptance/resolve-21.2.2.md) verified Create on macOS, Connect with a member on Linux, TLS 1.3 including TLS only, collaboration over SSH forwards, import of a Mac backup, restore as new, replace and revert. Resolve reported successful restores with ownership errors on macOS. Linux lost edits during maintenance. Close projects first. With 1.3.0 ([acceptance](acceptance/1.3.0.md)), both refused to save during the lock after a replace or revert ("Critical Error Saving Project"), and a project left open without saving wrote old edits after the reopening. |
+| Studio 21.2.2 on macOS and Linux | Verified for the listed checks | Build 9, PostgreSQL 18.7. [Two workstations](acceptance/resolve-21.2.2.md) verified Create on macOS, Connect with a member on Linux, TLS 1.3 including TLS only, collaboration over SSH forwards, import of a Mac backup, restore as new, replace and revert. Resolve reported successful restores with ownership errors on macOS. Linux lost edits during maintenance. Close projects first. With 1.3.0 ([acceptance](acceptance/1.3.0.md)), both refused to save during the lock after a replace or revert ("Critical Error Saving Project"), and a project left open without saving wrote old edits after the reopening. The same on TrueNAS 25.10.7 with the Linux workstation connecting to the LAN address of the NAS, where "Export Changes & Reload" also failed during the lock. |
 | Studio 21.1.1 on Linux | Verified | Build 10 with PostgreSQL 18.6, in the PoCs of 2026-10-19 (`docs/poc/`) and the acceptance records (`docs/acceptance/1.0.md`; `docs/acceptance/1.2.2.md`, on Fedora Linux 44): "Create" in the initialization window (E1) and daily use without `CREATEDB`; "Connect" to an empty database (E0) fails (PoC-01). Fingerprint stable under use (PoC-03). A library restored by sqsolve opens in Resolve (PoC-04 step 3). TLS 1.3 negotiated on its own with `sslmode=prefer`, the self-signed certificate accepted without verification, connects with `hostssl` required (PoC-06). Real client IP on the LAN (PoC-08). After replace and revert Resolve reconnects on its own and its next save writes into the restored library (PoC-09, acceptance 1.2.2). Experimental export verified on 2026-10-19 (`22` §6, §3 below) |
 | 21.1.x on macOS and Windows, other 21.1.x builds | Expected | Blackmagic declares libraries on PostgreSQL 13+ and ships 18 [01 §4]. No TLS record for these builds (PoC-06) |
 | 21.0.x | Expected | Same family; upgrading to 21.1.x is recommended |

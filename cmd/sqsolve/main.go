@@ -461,6 +461,11 @@ func libraryCmd(args []string) error {
 
 func waitJob(ctx context.Context, a *app.App, j *jobs.Job) error {
 	fmt.Printf("Job %s queued (%s).\n", j.ID, j.Title)
+	return waitFor(ctx, a, j)
+}
+
+// waitFor waits for a job that was already announced and prints how it ended.
+func waitFor(ctx context.Context, a *app.App, j *jobs.Job) error {
 	for {
 		got, err := a.Jobs.Get(ctx, j.ID)
 		if err != nil {
@@ -564,9 +569,10 @@ func restoreCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(restoreNote(j, before))
-	if hasFlag(args, "--wait") {
-		return waitJob(ctx, a, j)
+	wait := hasFlag(args, "--wait")
+	fmt.Print(restoreNote(j, before, wait))
+	if wait {
+		return waitFor(ctx, a, j)
 	}
 	return nil
 }
@@ -574,9 +580,13 @@ func restoreCmd(args []string) error {
 // restoreNote is what `sqsolve restore` prints for the job it got: one it
 // queued, or the same replacement already queued or running, created before
 // the request (before) and joined (ADR 0029, ADR 0032). A replacement says
-// that the library stays locked after it (ADR 0031).
-func restoreNote(j *jobs.Job, before time.Time) string {
+// that the library stays locked after it (ADR 0031). With --wait (wait) the
+// queued line names the job like waitJob does, once.
+func restoreNote(j *jobs.Job, before time.Time, wait bool) string {
 	note := fmt.Sprintf("Job %s queued.\n", j.ID)
+	if wait {
+		note = fmt.Sprintf("Job %s queued (%s).\n", j.ID, j.Title)
+	}
 	if j.CreatedAt.Before(before) {
 		note = fmt.Sprintf("The same replacement is already %s as job %s; this request joined it and queued nothing.\n", strings.ToLower(j.State.Label()), j.ID)
 	}
