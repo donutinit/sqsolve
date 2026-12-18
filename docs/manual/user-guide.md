@@ -190,7 +190,9 @@ forwards. Check the connection between editors on your network.
 - **Delete**: takes a final backup, moves the library to the trash for 30 days and takes it off
   the network. It can be brought back from the trash.
 - **Purge**: drops the database and its users for good (backups stay according to retention).
-  Asks you to type the identifier.
+  Asks you to type the identifier. If the library user still owns another database, the purge
+  does not drop it and waits: the library page lists it, a "purge waits" warning names it once,
+  and the daily purge runs again once you have dealt with it (`docs/runbooks/blocked-purge.md`).
 
 ## Backups
 
@@ -226,7 +228,9 @@ forwards. Check the connection between editors on your network.
   daily, weekly or monthly rules keep them. The Schedule tab shows how many backups the saved
   policy keeps and how many the next pass would delete. A library without a policy of its own,
   such as one rebuilt from the backups volume, keeps all its backups until one is saved in its
-  Schedule tab, which says so. By hand you can delete any backup except
+  Schedule tab, which says so. Every backup retention deletes is in the audit log
+  (`backup.expire`, actor "system"), and so are the previous versions kept after a restore that
+  sqsolve deletes when their days are over. By hand you can delete any backup except
   a pinned one (unpin it first) and the newest verified one of a library that still exists (even
   if its database is missing: it is the one used to recreate it).
 - **Protection timeline**: every library is a track and every backup a marker (tall if the test
@@ -269,30 +273,56 @@ From a backup's page, "Restore":
   minutes for the open sessions to close (or closes them if you tick "Close open sessions") and
   swaps the databases. The previous version is kept for 7 days to **revert** from the Danger zone
   tab.
-  Asks you to type the identifier. Important: ask anyone with a project open to close it first
-  and reopen it afterwards. Resolve shows nothing when its sessions are closed: it reconnects on
-  its own after the swap, its next save writes the changes it has pending into the restored
-  library, and the open project can keep showing the previous state until it is reopened
-  (PoC-09, [acceptance 1.2.2](../acceptance/1.2.2.md)). sqsolve does not block that save (see
-  "Lock after a replacement" in the [roadmap](../20-roadmap.md)). The same applies to a revert,
-  which always closes the open sessions.
+  Asks you to type the identifier. Important: ask anyone with a project of the library open to
+  close it, or quit Resolve, first, and to open it again only after the library is reopened.
+  Resolve shows nothing when its sessions are closed: it reconnects on its own after the swap,
+  its next save writes the changes it has pending into the restored library, and the open
+  project can keep showing the previous state until it is reopened (PoC-09,
+  [acceptance 1.2.2](../acceptance/1.2.2.md)). The same applies to a revert, which always closes
+  the open sessions.
+
+**Locked after the restore.** After a replacement or a revert the library stays locked: it shows
+"Locked after restore" in the list, on its page and on the dashboard, and no workstation can
+connect to it, so none can save old edits into the restored data. A workstation that tries to
+save meanwhile shows "Critical Error Saving Project" and cannot close the project until the
+library is reopened: quit Resolve there, forcing it to quit if the message comes back (Resolve
+Studio 21.2.2, [1.3.0 acceptance](../acceptance/1.3.0.md)). A workstation that did not try to
+save shows nothing, and its first save after the reopening writes its old edits into the restored
+data, so ask every workstation. Backups, another replacement or revert, delete and export keep
+working, and a restart of sqsolve does not reopen it. Once every workstation has closed the
+projects of the library, or quit Resolve, an administrator opens the Danger zone tab, "Reopen
+after the restore", ticks "Every workstation closed the projects of this library, or quit
+Resolve, since the restore" and selects "Reopen" (from the API:
+`POST /api/v1/libraries/{id}/maintenance` with `{"enabled": false, "projects_closed": true}`).
+Without that tick it is refused (`SQS-R064`). sqsolve cannot check the statement: a project
+still open through the reopening can save its old edits, so ask first. Reopening makes the
+library Active, also if it was in maintenance before the restore; users whose credential was
+revoked stay out. Editors: wait until the administrator reopens the library, then open the
+project; it shows the restored contents. A restore as a new library is not locked.
 
 Right after the swap sqsolve also backs up the previous version itself, so whatever was saved
 while the restore ran is in a backup too; a previous version is never deleted (when it expires,
-or when a newer restore replaces it) without a verified backup of it. A library in maintenance
-stays in maintenance after the swap.
+or when a newer restore replaces it) without a verified backup of it.
 
 Before creating any database, every restore (and a recreation or an export from a backup)
 checks that the database disk has room for the restored copy (`SQS-B022`). When replacing, the
 current library stays where it is as the previous version, so only the restored copy needs free
 space; keep in mind that both use the disk until the previous version expires.
 
+A job that is still queued can be cancelled from its page, whatever its type: a replacement,
+revert, recreate or delete cancelled before it starts leaves the library as it was. Once it is
+running, only backups, verifications, imports, exports, restores as a new library and the
+database optimization can be cancelled.
+
 If sqsolve or the server die mid-restore, at start the job journal is read and the library is
 left in a consistent state. If that start cannot settle it (PostgreSQL not answering yet, a
 rename refused), nothing is changed or deleted, a "reconciliation pending" warning in Activity
-says why, and every start tries again. If the swap ever stops halfway and the original cannot be
-put back under its name (error `SQS-R053`), the library shows "No database on the server" and
-its Revert puts the original back.
+says why, and every start tries again. A swap that start completes leaves the library locked, as
+a finished one does. If the connection to PostgreSQL breaks during a rename and sqsolve cannot
+tell whether it took effect (`SQS-R067`), it changes nothing more, the library stays closed and
+the next start completes or undoes the swap. If the swap ever stops halfway and the original
+cannot be put back under its name (error `SQS-R053`), the library shows "No database on the
+server" and its Revert puts the original back (locked, as after any revert).
 
 ## Access and security per library
 
@@ -341,7 +371,8 @@ its Revert puts the original back.
   straight to the page that enables it after the password, and cannot use the panel until it
   is done. Nobody can remove an administrator's second factor from the panel while the option
   is on; if one loses their phone and recovery codes, `sqsolve admin disable-totp <user>` in the
-  container console removes it and they enroll again at their next sign in.
+  container console removes it and they enroll again at their next sign in. While sqsolve cannot
+  read its stored settings (`SQS-C035`, see Troubleshooting) it counts the option as on.
 - **Lockout**: ten wrong passwords in a row lock the account for 15 minutes; after that it
   works again on its own. During the lock only signing in with the password is refused: panels
   already open and API tokens keep working. To unlock sooner: `sqsolve admin unlock <user>` from
@@ -402,7 +433,11 @@ docker compose exec sqsolve sqsolve catalog forget <backup-id> # removes a block
 docker compose exec sqsolve sqsolve audit verify
 ```
 
-`sqsolve help` lists every command.
+`sqsolve help` lists every command. `sqsolve restore <backup-id> --replace --confirm <identifier>`
+replaces from the console: if the server is already running the same replacement it joins that
+job ("this request joined it and queued nothing"), and it reminds you that the library stays
+locked afterwards, to be reopened in the panel or the API. `library list` shows such a library
+as "Locked after restore".
 
 ## Updating
 
@@ -507,7 +542,7 @@ First: `docker compose exec sqsolve sqsolve doctor` and the Health page. Errors 
 | `SQS-S019` in `sqsolve-init` | The host paths of the volumes are swapped (for example `db` and `backups` exchanged): a folder holds another volume of this installation | Fix the three paths in the compose file and bring it up again |
 | `SQS-S013` in `sqsolve-init` | The `app` folder is empty while `db` and `backups` belong to an installation | Mount the right disk; see the recovery runbook before using `SQSOLVE_APP_ADOPT` |
 | `SQS-S020`, event `postgres.cluster_changed` | PostgreSQL is a different cluster from the one sqsolve knows (the `db` volume changed); sqsolve holds the libraries and runs no jobs | Mount the right `db` folder. If the change is intended, set `SQSOLVE_PG_ACCEPT_SYSTEM_ID` on the `sqsolve` service to the identifier in the message and restart |
-| `SQS-C085` in `sqsolve-init`, or `SQS-C010` at the start of `sqsolve` | An ACL on the volume gives the secret files a wider access than their modes | Remove the ACL of the three folders (on TrueNAS, "Strip ACL" on each dataset) and start again; see [12-deployment.md](../12-deployment.md), "Permissions and ACLs" |
+| `SQS-C085` in `sqsolve-init`, or `SQS-C010` at the start of `sqsolve` (also for `app/tls/panel.key`, or `SQS-C101` when uploading a panel certificate) | An ACL on the volume gives the secret files a wider access than their modes | Remove the ACL of the three folders (on TrueNAS, "Strip ACL" on each dataset) and start again; see [12-deployment.md](../12-deployment.md), "Permissions and ACLs" |
 | Permission errors after changing user or copying folders | Owners do not match | Add `SQSOLVE_FIX_PERMS: "true"` to the `sqsolve-init` service, bring it up once and remove it |
 | `SQS-C054` in `sqsolve-init`, or PostgreSQL restarts with `mkdir: cannot create directory '/var/lib/postgresql/18': Permission denied` or `data directory ... has invalid permissions` | The `db` folder uses NFSv4 ACLs and does not keep the permissions PostgreSQL demands | Create the `db` folder on a dataset with POSIX permissions (on TrueNAS, the Generic preset) |
 | `port is already allocated` on 5432 | Another PostgreSQL on the host (Synology) | Publish `"LAN-IP:5432:5432"` |
@@ -515,24 +550,34 @@ First: `docker compose exec sqsolve sqsolve doctor` and the Health page. Errors 
 | Refusals with a `172.x` IP in the `postgres` log | Your Docker rewrites the source IP | Network rules do not see the workstation's real IP: remove them or allow that network |
 | The library does not activate | The name in Resolve was not the identifier, or the window expired | The panel shows the database that was created; reopen the window and create with the exact name |
 | `SQS-R020` when replacing | Sessions on that library were still open after 10 minutes | Ask everyone to close the project in Resolve and replace again. "Close open sessions" does not wait, but read [Restore](#restore) first |
+| Workstations cannot connect after a replacement or a revert; the library shows "Locked after restore" | The library stays locked after every replacement and revert until an administrator reopens it ([Restore](#restore)) | Once every workstation closed the projects of the library, or quit Resolve: Danger zone, "Reopen after the restore", tick the confirmation and "Reopen" |
+| `SQS-R064` when reopening | The library is locked after a restore and the confirmation that every workstation closed its projects was missing (or maintenance was turned off the usual way); nothing changed | Make sure every workstation closed the projects, then use "Reopen after the restore" with the tick (API: `"projects_closed": true`) |
+| `SQS-R066` when reopening | The library changed while it was being reopened (for example a newer restore locked it again); it stays locked | Open the library again and check which job locked it before reopening |
+| `SQS-R063` when replacing or reverting | The library's roles could not be set `NOLOGIN` before the swap; nothing was swapped and the library keeps its access | Fix the cause the detail names (usually PostgreSQL) and run it again |
+| `SQS-R054` when replacing or reverting | The databases were swapped but locking the library afterwards failed; the restored data is in place and the library stays closed | Fix the cause and restart sqsolve: the start completes the lock. Then reopen the library as above |
+| `SQS-R067` when replacing or reverting, `SQS-L083` when deleting | The connection to PostgreSQL broke during a rename and sqsolve could not tell whether it took effect; nothing more was changed and the library stays closed | Once PostgreSQL answers again, restart sqsolve: the start completes or undoes the swap or the move to the trash. A completed swap leaves the library locked |
 | `SQS-J005` when replacing or recreating | A job of that operation is already queued or running for that library with another backup or another choice of "Close open sessions" | Open the job named in the message from the Jobs page and wait for it to end, then start the operation again. A replacement that is waiting for open sessions goes on when they close and ends after 10 minutes if they do not |
 | `SQS-B012` | No space on the backups disk | Free space or adjust retention |
 | `SQS-B022` | No room on the database disk for a restored copy | Free space on the `db` volume (for example, purge the trash or an old previous version); a verification that hit it was only skipped |
 | `SQS-B045`, or an event "could not be checked" | A disk error (an I/O error, a folder without permission, a stale mount) stopped the check of where a backup file is; until it works sqsolve does not read that backup or count it as verified, and retention leaves it alone | Fix the backups volume (mount, permissions, disk) and run Settings, Maintenance, "Check the catalog"; do not remove the row |
 | `SQS-B070` | A verification could not run (the detail says why) | Nothing is wrong with the backup; fix the cause and verify again |
 | `SQS-B071` / `SQS-B072` on import | The file was still being copied, or it is cut short or damaged | Wait for the copy to finish, or copy it again, and import it again |
+| `SQS-B092` to `SQS-B095` when preparing an export from a backup | The backup could not be restored into the temporary database (B092), that database could not be created (B093), the preparation was cancelled or sqsolve stopped (B094), or the error was stored by an earlier version (B095) | Prepare the export again; an administrator finds the whole cause in the sqsolve log (`backup export: the preparation failed`) |
 | `SQS-B073` on import | The archive could not be read (the import was cancelled or `pg_restore` could not run); the detail says why | Import it again; if it repeats, run `sqsolve doctor` |
 | `SQS-B074` on import | The file in `_import/` changed while it was imported; nothing was imported and the file stays there | Wait until nothing writes to it and import it again |
-| `SQS-L046` when purging | The library user still owns another database (for example, one created with the wrong name). Nothing was dropped: the library is still in the trash with its database | Check that database and drop it by hand if it is useless, then purge again |
+| `SQS-L046` when purging, or a "purge waits" warning | The library user still owns another database the purge does not drop (for example, one created with the wrong name, or one marked invalid, which an interrupted `DROP DATABASE` left). Nothing was dropped: the library is still in the trash with its database, and the daily purge waits | Follow `docs/runbooks/blocked-purge.md`: check that database, drop it by hand (or give it another owner if you want to keep it), then purge again or wait for the next daily purge |
 | `SQS-L081` when revoking a person | sqsolve could not list or close that person's open sessions (the detail says why); the revocation itself is done | The person cannot connect again. A session of that user still listed in the Activity tab keeps working until that workstation disconnects or you close it there ("Close"); maintenance with "Also close open sessions" closes it too |
-| `SQS-P044` | sqsolve could not read its stored settings (the detail says why), so it did not rewrite `pg_hba.conf`: with the factory defaults it would turn "TLS only" off and open the maintenance database. The access rules in force stay as they were | Fix the cause, then use Settings, Maintenance, "Regenerate pg_hba.conf" or restart sqsolve. Do not save the settings meanwhile: while they cannot be read, the Settings pages show the factory defaults |
+| `SQS-P044` | sqsolve could not read its stored settings (the detail says why), so it did not rewrite `pg_hba.conf`: with the factory defaults it would turn "TLS only" off and open the maintenance database. The access rules in force stay as they were | Fix the cause (`SQS-C035` below), then use Settings, Maintenance, "Regenerate pg_hba.conf" or restart sqsolve |
+| "The stored settings cannot be read" on the dashboard; `SQS-C035` on the Health page ("Stored settings") or in `sqsolve doctor` | sqsolve cannot read its stored settings: the detail is a SQLite error (disk, permissions, a damaged database) or a value that does not decode (damaged, or written by a newer version of sqsolve). Meanwhile it applies safe values: a second factor is required of administrators, the trash and previous states are kept for 3650 days, a library that becomes active gets a policy that keeps the most backups, and nothing in Settings, General can be saved | For a SQLite error, fix the `app` volume (`sqsolve doctor`, "SQLite" and "Application volume"). After going back from a newer version, run that version again. A damaged value is only replaced by putting back a copy of the catalog (a daily one in `backups/_system`, or the one taken before an upgrade), as the [upgrade runbook](../runbooks/upgrade.md) does for a rollback; changes since that copy are lost. The problem clears at the first read that works. Then review what was done meanwhile: a library moved to the trash keeps its purge date 3650 days ahead ("Purge now" removes it sooner), and a library that became active keeps the policy it got (Schedule tab) |
+| `SQS-C036` when saving Settings, General or in the setup wizard | The stored settings cannot be read (`SQS-C035`): saving would replace them with the factory values. Nothing was saved | Fix the cause of `SQS-C035` and save again |
+| `SQS-C037` when removing a second factor | The stored settings cannot be read, so the second factor counts as required for administrators | Fix the cause of `SQS-C035`; for a lost second factor, `sqsolve admin disable-totp <user>` |
 | `SQS-L082` when putting a library in maintenance | Some open sessions could not be listed or closed (the detail says why); the library is in maintenance | Close the sessions that are left from the Activity tab |
 | `SQS-L056` when deleting | sqsolve could not record the deletion in its catalog (for example, no space left on the `app` volume) | Fix the cause. If the message says the database is kept under a trash name, restart sqsolve: the start records the move and the library appears in the trash. Otherwise nothing changed: delete it again |
 | `SQS-L058` when recovering from the trash | The recovery stopped after it started moving the database back (the detail says why) | Fix the cause and restart sqsolve: the start finishes the recovery, or leaves the library in the trash if its database was not moved, and you can recover it again |
 | `SQS-A003` | Too many login attempts | Wait the time shown |
 | `SQS-A004` | Ten wrong passwords in a row: the account is locked for 15 minutes | Wait 15 minutes, or `sqsolve admin unlock <user>` from the container console. Open panels and API tokens keep working meanwhile |
 | `SQS-A050` | The server is checking too many passwords at once (a burst of sign ins) | Try again in a few seconds |
-| Every page sends you to "Enable second factor" | "Second factor required for administrators" is on and your account has none | Enable it there; the API answers `SQS-A051` to that session until you do |
+| Every page sends you to "Enable second factor" | "Second factor required for administrators" is on, or the stored settings cannot be read (the page says so), and your account has none | Enable it there; the API answers `SQS-A051` to that session until you do |
 | `SQS-A040` when removing a second factor | It is required for administrators on this installation | Turn the option off first, or use `sqsolve admin disable-totp <user>` for a lost one |
 | Lost second factor | | `sqsolve admin disable-totp <user>` |
 | The panel says "PostgreSQL not responding" | The `postgres` container is stopped or restarting | `docker compose ps` and `docker compose logs postgres`; sqsolve reconnects on its own |

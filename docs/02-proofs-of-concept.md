@@ -271,7 +271,11 @@ closes the sessions Resolve 21.1.1 reconnects on its own to the restored databas
 saving. On 2026-10-26 the 1.2.2 acceptance saw it on screen for three replacements and a revert
 (`docs/acceptance/1.2.2.md`): Resolve shows no dialog and its next save writes what it has in
 memory into the restored library. The replace and revert pages ask to close the project in
-Resolve first; a technical lock after a replacement is a roadmap item (`docs/20-roadmap.md`).
+Resolve first; since ADR 0031 (Proposed) the library also stays locked after a replace or a
+revert until an administrator reopens it. Against that lock Resolve Studio 21.2.2 on macOS and
+Linux refused every save with "Critical Error Saving Project" and could not close the project
+until the reopening; a project left open without saving wrote its old edits after a reopening
+(`docs/acceptance/1.3.0.md`).
 Step 3 remains open. Step 4 on 2026-12-17 showed that Studio 21.2.2 on Linux could lose
 edits when saving and closing during maintenance. Close projects before enabling maintenance.
 

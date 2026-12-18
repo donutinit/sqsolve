@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/donutinit/sqsolve/internal/pg"
 	"github.com/donutinit/sqsolve/internal/secrets"
@@ -78,5 +79,48 @@ func TestReloadConfReportsFalse(t *testing.T) {
 	}
 	if err := cl.ReloadConf(ctx); err != nil {
 		t.Fatalf("reload with the search path reset: %v", err)
+	}
+}
+
+// TestConfLoadedSinceFollowsTheReload: pg_reload_conf only signals the
+// postmaster; ConfLoadedSince tells when it has reread the files (K-19). No
+// reload since a moment is false, and the time ReloadConfAt returns is
+// followed by a load within moments.
+func TestConfLoadedSinceFollowsTheReload(t *testing.T) {
+	ctx := context.Background()
+	c, cl := setup(t)
+	su := superuser(t, c, "postgres")
+	var before time.Time
+	if err := su.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := cl.ConfLoadedSince(ctx, before); err != nil || loaded {
+		t.Fatalf("a load with no reload since: %v %v", loaded, err)
+	}
+	at, err := cl.ReloadConfAt(ctx)
+	if err != nil || at.Before(before) {
+		t.Fatalf("reload at %v (asked after %v): %v", at, before, err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		loaded, err := cl.ConfLoadedSince(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the postmaster never reloaded")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The reload is the latest one: nothing was loaded after a later moment.
+	var after time.Time
+	if err := su.QueryRow(ctx, `SELECT statement_timestamp()`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := cl.ConfLoadedSince(ctx, after); err != nil || loaded {
+		t.Fatalf("a load after the last reload: %v %v", loaded, err)
 	}
 }

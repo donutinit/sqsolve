@@ -9,6 +9,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/events"
 	"github.com/donutinit/sqsolve/internal/fsx"
 	"github.com/donutinit/sqsolve/internal/store"
@@ -327,11 +328,26 @@ func (s *Service) retainLibrary(ctx context.Context, libraryID string) (n int, o
 		if err != nil {
 			continue
 		}
-		if err := s.removeBackupFiles(ctx, b, "retention"); err != nil {
-			s.Log.Error("retention", "backup", id, "err", err)
-			continue
+		// Each deletion has its audit entry (actor system, ADR 0026), written
+		// before the files go: without it the backup is kept and a later run
+		// tries again. A deletion whose result cannot be written (SQS-X041)
+		// is done and counted, and the error is logged.
+		removed := false
+		err = s.Audit.Do(ctx, audit.System, "backup.expire", "backup", b.ID,
+			map[string]any{"library_id": b.LibraryID, "kind": b.Kind, "started_at": store.T(b.StartedAt), "file_path": b.FilePath},
+			func() error {
+				if err := s.removeBackupFiles(ctx, b, "retention"); err != nil {
+					return err
+				}
+				removed = true
+				return nil
+			})
+		if err != nil {
+			s.Log.Error("retention", "backup", id, "deleted", removed, "err", err)
 		}
-		n++
+		if removed {
+			n++
+		}
 	}
 	// Remove files of failed or interrupted backups and old failed rows.
 	for _, b := range failed {

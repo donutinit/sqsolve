@@ -187,9 +187,19 @@ func TestAPIConnectionAndReveal(t *testing.T) {
 		c["library_name"] != "Lib" || strings.Contains(r.body, "silver") {
 		t.Fatalf("connection: %d %s", r.status, r.body)
 	}
-	wantProblem(t, "library without credentials", e.call(t, "GET", "/api/v1/libraries/L2/connection", e.read, "", false), 422, "SQS-L030 credential not found")
-	wantProblem(t, "unknown credential", e.call(t, "GET", "/api/v1/libraries/L1/connection?credential=NOPE", e.read, "", false), 422, "SQS-L030 credential not found")
+	// A credential that does not exist is 404, like the library (K-15).
+	wantProblem(t, "library without credentials", e.call(t, "GET", "/api/v1/libraries/L2/connection", e.read, "", false), 404, "SQS-L030 credential not found")
+	wantProblem(t, "unknown credential", e.call(t, "GET", "/api/v1/libraries/L1/connection?credential=NOPE", e.read, "", false), 404, "SQS-L030 credential not found")
 	wantProblem(t, "unknown library", e.call(t, "GET", "/api/v1/libraries/NOPE/connection", e.read, "", false), 404, "SQS-L002 library not found")
+	wantProblem(t, "reveal, unknown library", e.call(t, "POST", "/api/v1/libraries/NOPE/connection/reveal", e.admin, "", false), 404, "SQS-L002 library not found")
+	wantProblem(t, "reveal, unknown credential", e.call(t, "POST", "/api/v1/libraries/L1/connection/reveal?credential=NOPE", e.admin, "", false), 404, "SQS-L030 credential not found")
+	for _, target := range []string{"NOPE", "L1"} {
+		for _, en := range e.entries(t, target) {
+			if en.Action == "library.credential_reveal" {
+				t.Fatalf("a reveal of nothing was recorded: %+v", en)
+			}
+		}
+	}
 
 	const reveal = "/api/v1/libraries/L1/connection/reveal"
 	r = e.call(t, "POST", reveal, e.admin, "", false)
@@ -224,8 +234,9 @@ func TestAPIConnectionAndReveal(t *testing.T) {
 
 // A change that is done and recorded but whose library cannot be read again
 // for the answer is a 500 problem, not a panic: a PATCH whose update leaves a
-// row that does not scan, and a reveal whose connection data cannot be read,
-// which keeps the password out of the answer.
+// row that does not scan. A reveal reads the library first, so one whose
+// connection data cannot be read is a 500 problem before anything is
+// revealed or recorded (K-15).
 func TestAPIAnswersWhenTheRereadFails(t *testing.T) {
 	e := apiServer(t)
 	e.seedLibrary(t, "L1", "lib", "Lib", core.StateActive)
@@ -254,8 +265,10 @@ func TestAPIAnswersWhenTheRereadFails(t *testing.T) {
 	if strings.Contains(r.body, "silver") {
 		t.Fatalf("the password went out in the problem: %s", r.body)
 	}
-	if !e.hasEntry(t, "L2", "library.credential_reveal", audit.OK) {
-		t.Errorf("no reveal entry: %+v", e.entries(t, "L2"))
+	for _, en := range e.entries(t, "L2") {
+		if en.Action == "library.credential_reveal" {
+			t.Errorf("a reveal that was not answered was recorded: %+v", en)
+		}
 	}
 }
 

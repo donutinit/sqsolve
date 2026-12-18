@@ -109,7 +109,14 @@ Table (cards on mobile): display name and identifier, state and declared Resolve
 Purged (with backups). "New library" button.
 
 **Detail**: a header with the name, identifier, state and "Back up now", a notice for each job
-queued or running on the library, and tabs:
+queued or running on the library, and tabs. A library in maintenance shows a notice with a link
+to reopen it. A library locked after a restore by replacing or a revert (ADR 0031) shows the
+badge "Locked after restore" (amber) here and in the list, and a warning notice instead: the job
+that locked it (linked) and since when, that no workstation can connect, so none can save old
+edits into the restored data, to reopen it once every workstation closed the projects of the
+library or quit Resolve, and that a workstation showing "Critical Error Saving Project" cannot
+close the project while the library is locked and has to quit Resolve, with a link to the Danger
+zone.
 
 - **Connection**: card with the four values for Resolve (library name, location, username, and
   the password behind a "Reveal password" button, audited), each with a copy button; the port;
@@ -121,7 +128,10 @@ queued or running on the library, and tabs:
   shows the initialization steps with the same values, the time left in the window and a warning
   if Resolve created a database with another name; when it has no database on the server,
   "Recreate from the last backup" (typed confirmation) and, if its previous state is kept, a link
-  to revert.
+  to revert. In the trash, the purge date with "Recover" and "Purge now" and, when databases of
+  the library role stop its purge (`SQS-L046`), a warning notice that names them, marks the
+  invalid ones and links to `runbooks/blocked-purge.md`; it is read without changing anything
+  each time the page is shown.
 - **Backups**: the 30-day track and this library's backups (date, type, state, verification,
   size, duration, "Restore"), with an "Import" link.
 - **Schedule**: automatic backups on or off; activity-based (a check every 5, 10, 15, 30 or 60
@@ -149,7 +159,16 @@ queued or running on the library, and tabs:
   last restore while the previous state is kept, delete, and purge now from the trash.
   Each action has an explanation. With JavaScript enabled, the panel asks the operator to
   confirm that all editors saved and closed their projects before enabling maintenance,
-  even if sessions stay open. Reopening the library has no such prompt.
+  even if sessions stay open. Reopening a library in maintenance has no such prompt.
+  A library locked after a restore offers "Reopen after the restore" instead of "Reopen
+  connections": it explains that a workstation that kept a project of the library open since
+  before the restore still holds the old edits in memory and would save them over the restored
+  data, asks to close the projects of the library on every workstation, or quit Resolve, before
+  reopening, and says that active credentials get their access back and revoked ones stay
+  revoked. Its form has a required checkbox, "Every workstation closed the projects of this
+  library, or quit Resolve, since the restore" (`projects_closed`), and the "Reopen" button;
+  the server refuses the request without it (`SQS-R064`). Only users with `library.maintenance`
+  see it.
 
 ### 3.4 Backups
 
@@ -158,12 +177,14 @@ deleted), the space used by the listed backups and an "Import" action that count
 waiting in the import folder. Files missing from the volume or not in the catalog are reported by
 the catalog check (`backup.catalog_mismatch`), not on this page.
 
-A backup's **detail** shows size, duration, SHA-256, file, PostgreSQL and `pg_dump` versions,
-structure, declared Resolve version and its job; its verification with "Test restore", "Pin" and
+A backup's **detail** shows size, duration, SHA-256, file, the database it was taken from (the
+library's, or a previous state `<slug>__prev_*`), PostgreSQL and `pg_dump` versions, structure,
+declared Resolve version and its job; its verification with "Test restore", "Pin" and
 "Delete"; the row count per table; and "Restore", "Download" and "Export .drp and .drx". The
 export from a backup (experimental) first restores it into a temporary database ("Prepare the
 export", a job), then shows the same views as a library's Export tab; the temporary database is
-dropped when it is closed or two hours after its last use. **Import** links a `pg_dump` file in
+dropped when it is closed or two hours after its last use. A preparation that failed shows its
+short error with its code, never the output of `pg_restore` (docs 22 §8). **Import** links a `pg_dump` file in
 custom format to a library, from the import folder or uploaded from the browser.
 
 ### 3.5 Jobs
@@ -172,8 +193,11 @@ Two sections: running and queued, and history filterable by state (all, succeede
 interrupted, cancelled); each row shows the job, its state (with the percentage while it runs),
 when it started, its duration and who started it. A job's detail shows the progress bar and the
 current step, live over Server-Sent Events, the steps with timings and the full log, with a
-"Cancel" button if applicable and "Retry" for failed, cancelled or interrupted jobs of
-idempotent types (docs 11 §11). Both buttons appear only to whoever may start that operation.
+"Cancel" button and "Retry" for failed, cancelled or interrupted jobs of idempotent types
+(docs 11 §11). "Cancel" is offered for a queued job of any type, destructive ones included, and
+for a running job only of the types that can be cancelled while they run (docs 11 §11); when a
+queued job starts, the page reloads so the button follows. Both buttons appear only to whoever
+may start that operation.
 Destructive jobs (restores, deletion, purge, library creation) and jobs the viewer may not retry
 show "Start again" instead, a link to the page where the operation starts and asks for its
 confirmation.
@@ -204,7 +228,9 @@ time limits: initialization window, days in the trash and days the previous stat
 between 1 and 3650, hours without a backup before the warning (1 to 87600) and maximum upload
 (1 to 1048576 MB); security: library users in the `postgres` database, TLS only, second factor
 required for administrators; Experimental: "Export of projects (.drp) and grades (.drx) from the
-panel", off by default, ADR 0019; and the upload of your own panel certificate), **Users**
+panel", off by default, ADR 0019; and the upload of your own panel certificate; while the stored
+settings cannot be read, the tab shows the error (`SQS-C035`) and the values in force in place of
+the form, and a save is refused with `SQS-C036`, `08-security.md` §4), **Users**
 (panel accounts, role, second factor, disable; administrators only), **Notifications**
 (webhook, ntfy and email channels with minimum severity, event patterns and a "Test" button),
 **Maintenance** (manual jobs: verify the latest backups, apply retention, optimize libraries,
@@ -228,9 +254,9 @@ token is shown once).
    (recommended, E1) or "Empty database" (for testing only: Resolve 21.1 marks it incompatible,
    PoC-01); notes. The backup policy is the installation's default (Settings).
 2. The library page, which says "Preparing the library" and refreshes itself while the
-   `library.create` job is queued or running. That job sets the state of the library one step
-   before it writes the library's `pg_hba.conf` lines (`07-libraries-and-postgresql.md` §4), so
-   the page shows no value to connect with and no "Reveal password" until the job has ended.
+   `library.create` job is queued or running, with no value to connect with and no "Reveal
+   password". The library leaves `provisioning` only once its `pg_hba.conf` lines are in force
+   (`07-libraries-and-postgresql.md` §4).
 3. With E1, once that job has succeeded: card "Initialize the library from Resolve" with the
    values to copy and the time left in the window; the page polls the state and reloads when it
    detects the initialization.
@@ -259,7 +285,10 @@ send to an editor. sqsolve has no connection portal for collaborators (`20-roadm
    audit log. Option "Close open sessions" unchecked by default; if there are sessions and it is
    not checked, the job waits up to 10 min for them to close and then fails without touching
    anything.
-4. Progress with visible steps on the job page. While the previous state is kept, the Danger zone
+4. Progress with visible steps on the job page. When the job succeeds the library is locked after
+   the restore (ADR 0031): no workstation can connect until an administrator reopens it from the
+   Danger zone, "Reopen after the restore" (§3.3), once every workstation closed the projects of
+   the library. A revert ends the same way. While the previous state is kept, the Danger zone
    offers "Revert the last restore", which asks to type the slug again.
 
 The download section warns that the Resolve Project Manager can report success despite
@@ -271,7 +300,8 @@ Consequences (a verified final backup first, open sessions closed and listed, da
 trash, size, backups kept by their retention) and typed confirmation; no reauthentication
 (ADR 0021). The library goes to the trash; it is purged after the days in the trash (30 by
 default, Settings). From the trash: "Recover" or "Purge now" (on its own page, typing the slug
-again).
+again). The daily purge does not run while databases of the library role stop it; the library
+page lists them (§3.3).
 
 ### 4.5 Resolve upgrade window
 

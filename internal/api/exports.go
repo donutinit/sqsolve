@@ -161,10 +161,12 @@ func (a *API) exportDownload(w http.ResponseWriter, r *http.Request, p *auth.Pri
 
 // Export from a backup (docs 22 §7).
 
+// backupFor reads the backup the path names: 404 when it does not exist,
+// 500 when the catalog cannot be read.
 func (a *API) backupFor(w http.ResponseWriter, r *http.Request) *core.Backup {
 	b, err := a.A.Svc.Backup(r.Context(), r.PathValue("id"))
 	if err != nil {
-		problem(w, r, statusFor(err), err)
+		problem(w, r, readStatus(err), err)
 		return nil
 	}
 	return b
@@ -203,7 +205,11 @@ func (a *API) backupExportStatus(w http.ResponseWriter, r *http.Request, p *auth
 	if b == nil {
 		return
 	}
-	ws, _ := a.A.Svc.BackupExportWorkspace(ctx, b.ID)
+	ws, err := a.A.Svc.BackupExportWorkspace(ctx, b.ID)
+	if err != nil {
+		problem(w, r, http.StatusInternalServerError, err)
+		return
+	}
 	out := map[string]any{"workspace": ws, "ready": false, "experimental": true}
 	s, _, err := a.A.Svc.OpenBackupExport(ctx, b.ID)
 	if err != nil {
@@ -270,9 +276,14 @@ func (a *API) backupExportDownload(w http.ResponseWriter, r *http.Request, p *au
 		return
 	}
 	defer s.Close(ctx)
+	// The library names the file; a backup whose library row is gone is
+	// named "backup".
 	slug := "backup"
-	if l, _ := a.A.Svc.Library(ctx, b.LibraryID); l != nil {
+	if l, err := a.A.Svc.Library(ctx, b.LibraryID); err == nil {
 		slug = l.Slug
+	} else if !errors.Is(err, core.ErrLibraryNotFound) {
+		problem(w, r, http.StatusInternalServerError, err)
+		return
 	}
 	// Download closes the session before the body is written (docs 22 §9).
 	info, data, err := s.Download(ctx, kind, id)

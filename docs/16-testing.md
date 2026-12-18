@@ -5,7 +5,7 @@
 What runs and where. "In CI" means it gates every pull request and every published image
 (`docs/17` §4); "not in place" means there is no such test, whatever the other columns say.
 
-| Level | What it covers | Tool | Where it runs | Status (1.2.6) |
+| Level | What it covers | Tool | Where it runs | Status (1.3.0) |
 |---|---|---|---|---|
 | Unit | Pure functions and services with test doubles | `go test` | Every change, CI | In CI, with `-race`, on Go 1.26 and 1.27 |
 | Properties and fuzzing | Identifier validators, cron parser, retention, encryption, CIDRs, display names | `testing.F` | CI (short fuzz), nightly (long fuzz) | In CI: the seeds with the tests and every target for 10 s (`make fuzz`); nightly 5 min each (`fuzz.yml`). Import paths have table tests, not a fuzz target |
@@ -112,13 +112,18 @@ process owned by the test. Never signal an unrelated process.
 The scenarios check the invariants that apply to each: the active library exists and opens; no
 `ok` backup was lost; no orphaned `.partial`, `__restore_*` or `sqsolve_verify_*` remain after the
 next start; the catalog matches the files. `make scenarios` had 66 checks at 1.2.2, all passing
-(`docs/acceptance/1.2.2.md`), and has 68 since 1.2.3: the creation and the activation of the
-second library are checked too.
+(`docs/acceptance/1.2.2.md`), 68 from 1.2.3 (the creation and the activation of the second
+library are checked too) and 77 at 1.3.0, all passing (`docs/acceptance/1.3.0.md`): the
+replacement and the revert leave the library locked, its roles cannot log in, reopening without
+the confirmation fails with `SQS-R064` and with it the roles log in again.
 
 | Scenario | How it is triggered |
 |---|---|
 | sqsolve dies during `pg_dump` | `test/scenarios.py` kills the server with `SIGKILL` during a backup; after the next start the job is marked interrupted or failed, no `pg_dump` survives and no `.partial` remains |
 | Outage between the two renames of a swap | `internal/core` tests leave a replace or revert interrupted at the `swap` step (`TestSwapRecoveryAfterCrash` and the reconciliation tests); the next start settles it |
+| A workstation that kept the project open during a replace or revert (T-05, ADR 0031) | `internal/core` with PostgreSQL: `TestReplaceAndRevertLockTheLibraryUntilReopened` (an open session loses its writes and cannot log in again after the replace or the revert, `SQS-R064` without the confirmation, a restart keeps the lock, backups go on, the reopening is audited, a revoked member stays out), `TestNoLoginBetweenTheSwapAndTheLock` (no login in the moment after the second rename), `TestReplaceStopsWhenTheRolesCannotBeLocked` (`SQS-R063`, nothing swapped), `TestReconcileLockOfASwap` (a cut at the lock gives the access back, a cut after the renames locks), `TestTheLockSurvivesTrashAndRecreate`, `TestReconciledSwapReportsAFailedReopen` (a failed lock after the swap stays pending with the roles `NOLOGIN`); the panel (`TestLibraryLockedAfterRestoreWithPostgreSQL`), the API (`TestAPILibraryLifecycleWithPostgreSQL`) and `test/scenarios.py` |
+| A rename whose answer is lost (K-20) | A fault point after the rename of a delete or of a swap returns a connection error after PostgreSQL applied it: `TestTrashRenameAnswerLost`, `TestSwapRenameAnswerLost` (the operation goes on), `TestTrashRenameLostButNotDone` (undone as before), `TestTrashRenameUnknownIsLeftToReconciliation` and `TestSwapRenameUnknownIsLeftToReconciliation` (`SQS-L083`, `SQS-R067`, settled at the next start) |
+| The same replacement from the console while the server runs it (K-03, ADR 0032) | `TestConsoleSeesTheJobTheServerRuns` (jobs, the heartbeat and its staleness) and `TestConsoleReplaceJoinsTheJobTheServerRuns` (core with PostgreSQL, a console process with its own connection to the catalog joins the running replacement; `SQS-J005` for other parameters; one backup before the replacement) |
 | PostgreSQL down during a backup | `test/scenarios.py` stops PostgreSQL in the middle of a backup: the job ends instead of hanging, `readyz` answers 503, the panel still opens, Health says PostgreSQL is not responding and sqsolve recovers when PostgreSQL returns |
 | Not enough space | A backup whose restored size exceeds the free space: the restore and the test restore refuse with `SQS-B022` and the backup stays usable; a backup whose estimate does not fit in the backups volume fails in `prepare` with `SQS-B012` |
 | Missing volume | A backups volume without its marker, in the init, startup, verification, retention, manual delete, purge, previous-state and panel upload tests (`SQS-S014`, `SQS-S001`): the purge stops at `check_backup` before its journal, and a previous state whose own backup still checks is kept; retention also with another installation's marker (`SQS-S003`) and swapped volumes (`SQS-S019`) |
@@ -136,6 +141,7 @@ second library are checked too.
 | A lookup or a role change that fails during a delete or a recovery from the trash | `internal/core`: the lookup of the database of an initialization window, the lookup of a role in the lock, the removal of `CREATEDB` and the lookup of the library's name before a recovery fail at the fault points `trash.window_lookup`, `trash.role_lookup`, `trash.createdb` and `untrash.name_lookup`. The job fails with `SQS-P001`, is not pending reconciliation, and the library keeps its state, its database and its access |
 | A previous state that is no longer on the server | `internal/core`: Revert fails with `SQS-R031` and changes nothing |
 | A `pg_hba.conf` that PostgreSQL rejects, a reload that fails | `internal/core`: "TLS only" on the test server, which runs without TLS (`SQS-P042`: the previous file is put back and nothing is reloaded), also without `pg_hba.conf.prev` (the error says it could not be put back); `sqsolve_admin` without the right to reload (`SQS-P043`: the next sync applies the file); stored settings that cannot be read (`SQS-P044`: nothing is written). `internal/pg`: a reload that answers false (`SQS-P030`) |
+| Stored settings that cannot be read | A value that does not decode, of each kind (`SQS-C035`). `internal/core`: the safe stand-in values, `SaveSettings` and `UpdateSettings` refused with `SQS-C036` without writing or auditing anything, one log line when the failure starts and one when it ends (none for a cancelled request), a previous state recorded for 3650 days and the largest retention for a library that takes the default policy; with PostgreSQL, the orphan sweep keeps a `__prev` younger than the stored period and a replace and a delete schedule their deletions 3650 days ahead. `internal/web` and `internal/api`: an administrator without a second factor is sent to enroll and refused by the API (`SQS-A051`), removing an administrator's second factor is refused (`SQS-C037`), Settings, General offers no form and refuses a save, the setup wizard refuses before creating the administrator, the dashboard, Health, doctor and the diagnostic bundle report it, and everything returns to normal once a read works |
 | `sqsolve_admin` cannot be prepared, the membership of a new role fails | `internal/pg`: another transaction holds `sqsolve_admin` until the lock timeout (`SQS-P050` inside `SQS-P002`), and a fake server refuses the first read of `pg.Bootstrap` the same way; `sqsolve_admin` renamed under an open session (`SQS-P021`: the new role is not left behind) |
 | A program is missing, a page template fails, a handler panics | `internal/execx`: a program that is absent, not executable or a folder (`SQS-X002`). `internal/web`: the error page with data it cannot read answers 500 with `SQS-X998`, and a handler that panics behind the panel's middleware answers 500 with `SQS-X999` |
 
@@ -191,9 +197,13 @@ imports `internal/testpg`.
   the notice of a failed panel action (`TestFailHidesTheDriverText`); `postgres.down`
   (`TestPostgresDownHidesTheDriverText`, `TestSnapshotHidesTheDriverText`) and the stored error
   of a failed export preparation (`TestExportPreparationStoresThePublicError`) keep only the
-  public text. `pg.Public` is also checked against a real server (a refused connection, a
-  session that loses its server, a stopped server, the ping of a stopped server). The error of
-  a failed job and the output of `pg_dump` and `pg_restore` are not covered.
+  public text. A failed export preparation stores and ends its job with a short error, never the
+  output of `pg_restore`, the temporary database or the socket path
+  (`TestExportPreparationHidesThePgRestoreOutput`, `TestEarlierWorkspaceErrorsAreNotShown`,
+  `TestBackupExportPageShowsAShortError`). `pg.Public` is also checked against a real server (a
+  refused connection, a session that loses its server, a stopped server, the ping of a stopped
+  server). The error of any other failed job and the output of `pg_dump` and `pg_restore` in job
+  logs are not covered.
 - Manual security review before 1.0 (done, `08`, "Security review of 1.0") and on every major
   version, following `08-security.md`.
 

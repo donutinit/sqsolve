@@ -11,8 +11,9 @@
   `SQS-A024` for an invalid, expired or revoked token, `SQS-A004` for a missing or expired
   session, `SQS-A031` for a cookie without `X-CSRF-Token`. A role or scope that does not allow
   the action gets `403` with `SQS-A030` (§2). With a session cookie, an administrator who has no
-  second factor while the installation requires one gets `403` with `SQS-A051` until they enable
-  it in the panel; tokens are not affected. A login lock (`SQS-A004`) does not stop tokens or open
+  second factor while the installation requires one, or while the stored settings cannot be read
+  (`08-security.md` §4), gets `403` with `SQS-A051` until they enable it in the panel; tokens are
+  not affected. A login lock (`SQS-A004`) does not stop tokens or open
   sessions (ADR 0025). `SQS-A050` (too many passwords being checked at once) answers `503` with
   `Retry-After: 5`.
 - Errors: RFC 9457 `application/problem+json`. `type` is the relative path
@@ -33,15 +34,15 @@
 ```
 
   Status codes: `400` for a body that cannot be read, `404` for an unknown library, backup or
-  job, `409` for a job that cannot be cancelled (`SQS-J003`) or has already ended (`SQS-J006`),
-  a backup whose path is not valid or could not be checked (`SQS-B043`, `SQS-B045`) or a job
-  conflict (`SQS-J005`), `500` when the catalog cannot be read by `GET /libraries`, `/backups`,
-  `/jobs`, `/events` or `/audit`, by `GET /jobs/{id}` and its logs, or by a route that first
-  reads the library of its path (`GET` and `PATCH /libraries/{id}` and the `GET` routes of its
-  backups, projects and grades), or when a `PATCH /libraries/{id}` or a reveal is done but its
-  answer cannot be read back, `503` when the audit log or PostgreSQL is unavailable, `507` for
-  `SQS-B012`, and `422` for the other refusals of the services. Any other path under `/api/`
-  answers `404` with `SQS-C062`.
+  job and for a credential the library does not have (`SQS-L030`), `409` for a job that cannot
+  be cancelled (`SQS-J003`) or has already ended (`SQS-J006`), a backup whose path is not valid
+  or could not be checked (`SQS-B043`, `SQS-B045`) or a job conflict (`SQS-J005`), `500` when a
+  route cannot read or write the catalog (the detail is the catalog's error, with no code; this
+  includes a library, backup, job, credential or export workspace that cannot be read, so
+  `404` always means that it does not exist) or when a `PATCH /libraries/{id}` or a reveal is
+  done but its answer cannot be read back, `503` when the audit log or PostgreSQL is
+  unavailable, `507` for `SQS-B012`, and `422` for the other refusals of the services. Any other
+  path under `/api/` answers `404` with `SQS-C062`.
 - Long operations: `202 Accepted` with the job (alone, or next to the library or export workspace
   it creates). `POST /libraries` and `POST /libraries/{id}/backups` also set
   `Location: /api/v1/jobs/{id}`.
@@ -96,14 +97,14 @@ every permission).
 | `GET /system/health` | none | no authentication | none | `200` or `503` with states and counts only: PostgreSQL, volumes, backup freshness (for uptime monitors; fields in `13-observability.md` §3) |
 | `GET /system/status` | `view` | viewer | any | What the dashboard shows: `postgres` (`up`, `version`, `connections`, `max_connections`, `error`, which holds the driver's text of a failed connection only for a caller with the `diagnostics` permission, `08-security.md` §5), `volumes` (name, path, total, free, used percent, error), `jobs` (`queued`, `running`, `failed_24h`), `libraries` (`total`, `active`) and `attention` (`severity`, `message`) |
 | `GET /system/version` | `view` | viewer | any | `sqsolve`, `commit`, `postgres` (server version) and `instance_id` |
-| `GET /libraries` | `view` | viewer | any | List; `?state=` filters by one state |
-| `POST /libraries` | `library.create` | administrator | `admin` | `{ "display_name": "...", "slug": "...", "strategy": "resolve", "notes": "..." }`, the slug suggested from the name when empty; `202` with `library` and `job`. A client connects to the library only once that job has succeeded: the job makes the library `awaiting_init` (`active` with `"strategy": "precreate"`) one step before it writes the library's `pg_hba.conf` lines and reloads PostgreSQL, so a connection in between is refused |
-| `GET /libraries/{id}` | `view` | viewer | any | Detail. While the library's `library.create` job is queued or running (`GET /jobs?type=library.create&library_id=<id>`), its `state` does not yet mean that a workstation can connect (`POST /libraries`) |
+| `GET /libraries` | `view` | viewer | any | List; `?state=` filters by one state. Each library has `id`, `slug`, `display_name`, `state`, `state_label`, `database`, `owner_role`, `schema_tables`, `connection_limit`, `created_at`, `updated_at` and, when set, `resolve_version`, `schema_fingerprint`, `notes`, `init_window_expires_at` and `previous_state_expires_at`. While the library is locked after a restore by replacing or a revert (ADR 0031) its `state` is `maintenance`, its `state_label` "Locked after restore" and `restore_lock` names the job: `job_id`, `job_type` (`restore.replace` or `restore.revert`) and `since`. The lock, and `restore_lock`, stay while such a library is `restoring`, in the trash or `missing`, so it comes back locked; `restore_lock` is omitted once the library is reopened or when it was never locked |
+| `POST /libraries` | `library.create` | administrator | `admin` | `{ "display_name": "...", "slug": "...", "strategy": "resolve", "notes": "..." }`, the slug suggested from the name when empty; `202` with `library` and `job`. The library stays `provisioning` while the job runs and becomes `awaiting_init` (`active` with `"strategy": "precreate"`) only once its `pg_hba.conf` lines are in force (`07-libraries-and-postgresql.md` §4) |
+| `GET /libraries/{id}` | `view` | viewer | any | Detail, with the fields of the list (`restore_lock` included) |
 | `PATCH /libraries/{id}` | `library.edit` | administrator | `admin` | `display_name`, `notes`, `resolve_version`, `connection_limit`; returns the library |
 | `DELETE /libraries/{id}` | `library.delete` | administrator | `admin` | `{ "confirm": "<slug>" }`; to the trash; `202` with the job (the same job while one is queued or running, §1) |
-| `POST /libraries/{id}/maintenance` | `library.maintenance` | administrator | `admin` | `{ "enabled": true, "terminate_sessions": false }`; returns `maintenance` and `terminated_sessions`; when open sessions could not all be closed, an error with `SQS-L082` and the library is in maintenance all the same |
-| `GET /libraries/{id}/connection` | `view` | viewer | any | `library_name`, `host`, `port`, `database`, `user`; no password. `?credential=<id>` for a per-person credential |
-| `POST /libraries/{id}/connection/reveal` | `library.reveal` | administrator | `admin` | The same plus `password` (also `?credential=`); audited, emits `library.credential_revealed` |
+| `POST /libraries/{id}/maintenance` | `library.maintenance` | administrator | `admin` | `{ "enabled": true, "terminate_sessions": false }`; returns `maintenance` and `terminated_sessions`; when open sessions could not all be closed, an error with `SQS-L082` and the library is in maintenance all the same. `{ "enabled": false }` reopens a library in maintenance. A library locked after a restore (`restore_lock`) needs `{ "enabled": false, "projects_closed": true }`, the administrator's confirmation that every workstation closed the projects of the library, or quit Resolve, since the restore (ADR 0031); without it `422` with `SQS-R064` and nothing changes. `SQS-R065`: the library is not in maintenance under a restore lock; `SQS-R066`: it changed meanwhile and stays locked. The reopening is audited (`library.maintenance` with `restore_lock_job`, `restore_lock_type` and `projects_closed`) and answers `{ "maintenance": false, "terminated_sessions": 0 }` |
+| `GET /libraries/{id}/connection` | `view` | viewer | any | `library_name`, `host`, `port`, `database`, `user`; no password. `?credential=<id>` for a per-person credential; `404` with `SQS-L002` for an unknown library and `SQS-L030` for a credential it does not have |
+| `POST /libraries/{id}/connection/reveal` | `library.reveal` | administrator | `admin` | The same plus `password` (also `?credential=`); audited, emits `library.credential_revealed`. An unknown library or credential answers `404` as above and records no reveal |
 | `GET /libraries/{id}/sessions` | `view` | viewer | any | Active sessions: `pid`, `user`, `client_addr`, `application`, `started_at`, `state`, `ssl`, `tls_version` |
 | `GET /libraries/{id}/backup-policy` | `view` | viewer | any | Policy: `enabled`, `mode` (`cron` or `activity`), `check_minutes` (5, 10, 15, 30, 60), `cron`, `timezone`, `keep_last`, `keep_daily`, `keep_weekly`, `keep_monthly`, `min_verified`; `last_check_at` and `last_check_same` read-only (ADR 0022); a library without a policy of its own answers the default policy of Settings, which retention does not apply to it until a `PUT` stores it (docs 11 §6) |
 | `PUT /libraries/{id}/backup-policy` | `policy.edit` | administrator | `admin` | The same object; returns it as stored (an empty `mode` is `cron`; in activity mode `cron` is the check cadence) |
@@ -119,14 +120,14 @@ every permission).
 | `GET /backups/{id}/download` | `backup.download` | operator | `restore` | The file, with `Content-Disposition`, `X-Sqsolve-SHA256` and range requests; audited; `404` unless the backup is available |
 | `POST /backups/{id}/verify` | `backup.verify` | operator | `backup` | Test restore (L2); `202` with the job |
 | `POST /backups/{id}/restore` | `restore.new`; `restore.replace` to replace | operator; administrator to replace | `restore` | `{ "mode": "new", "slug": "...", "display_name": "..." }` (`202` with `library` and `job`) or `{ "mode": "replace", "confirm": "<slug>", "terminate_sessions": false }` (`202` with the job); another mode: `400` with `SQS-C063`; a replace repeated while its job is queued or running answers `202` with that job, and one with another backup or another `terminate_sessions` answers `409` with `SQS-J005` (§1) |
-| `GET /backups/{id}/export` | `view` | viewer | any | The backup's export workspace and, when `ready`, its `projects`, `albums` and `schema` (experimental, `22` §7) |
+| `GET /backups/{id}/export` | `view` | viewer | any | The backup's export workspace and, when `ready`, its `projects`, `albums` and `schema` (experimental, `22` §7); a `failed` workspace carries its short `error` with its code (`22` §8) |
 | `POST /backups/{id}/export` | `library.export` | operator | `export` | Restore the backup into a temporary database to export from it; `202` with `workspace` and `job` |
 | `DELETE /backups/{id}/export` | `library.export` | operator | `export` | Close the workspace and drop its temporary database; `204` |
 | `GET /backups/{id}/export/projects/{pid}`, `.../export/grades/{sid}`, `.../export/grades/albums/{vid}` | `library.export` | operator | `export` | Downloads from the workspace, as for a library |
 | `GET /jobs` | `view` | viewer | any | Filters `state`, `type`, `library_id`; `cursor` |
 | `GET /jobs/{id}` | `view` | viewer | any | `{ "job": {...}, "steps": [...] }` (§3) |
 | `GET /jobs/{id}/logs` | `view` | viewer | any | Lines with `seq`, `ts`, `level`, `message`; `?after=<seq>` returns the ones after it (up to 5000); `404` with `SQS-J002` for a job that does not exist |
-| `POST /jobs/{id}/cancel` | `job.cancel` and the job type's | operator | `admin` | Cancel; `202` with `{ "status": "cancel_requested" }`, `409` if it cannot be cancelled (`SQS-J003`) or has already ended (`SQS-J006`). The type's permission is the one that starts its operation (`restore.replace` for a restore by replacing, `settings.edit` for system jobs); without it, `403` with `SQS-A030` and a `denied` entry in the audit log |
+| `POST /jobs/{id}/cancel` | `job.cancel` and the job type's | operator | `admin` | Cancel a queued job of any type, or a running job of a type that can be cancelled while it runs (`11-backups-and-automation.md` §11); `202` with `{ "status": "cancel_requested" }`, `409` if it is running and cannot be cancelled (`SQS-J003`) or has already ended (`SQS-J006`). The type's permission is the one that starts its operation (`restore.replace` for a restore by replacing, `settings.edit` for system jobs); without it, `403` with `SQS-A030` and a `denied` entry in the audit log |
 | `GET /events` | `view` | viewer | any | Filters `library_id`, `min_severity`, `type` (prefix); `cursor` |
 | `GET /audit` | `audit.view` | operator | `admin` | Audit log; filter `target_id`; `cursor` |
 
@@ -181,6 +182,8 @@ log export (`/activity/audit.jsonl`), the recovery kit and the diagnostic bundle
 ```
 
 A finished job adds `finished_at` and, when it did not succeed, `error_code` and `error_detail`.
+`cancellable` is `true` for a queued job of any type and for a running job of a type that can be
+cancelled while it runs.
 States: `queued`, `running`, `succeeded`, `failed`, `cancelled`, `interrupted`.
 
 Job types: `library.create`, `library.delete`, `library.untrash`, `library.purge`,
@@ -198,10 +201,11 @@ Job types: `library.create`, `library.delete`, `library.untrash`, `library.purge
 | `library.extra_database` | warning | The library role created a database with another name (the name typed in Resolve was not the identifier) |
 | `library.init_expired` | warning | The window expired |
 | `library.schema_changed` | warning | The fingerprint changed |
-| `library.maintenance_on`, `library.maintenance_off` | info | Locks |
+| `library.maintenance_on`, `library.maintenance_off` | info | Locks; `library.maintenance_off` also when a library locked after a restore is reopened (ADR 0031) |
 | `library.missing` | critical, warning | Critical: reconciliation found no usable database under the library's name (none, or an invalid one). Warning: a database with the name and owner of a `missing` library is on the server again but was not adopted, because it has no tables while the library had some or it could not be inspected; the message says why and that the database is kept (docs 11 §7.7) |
 | `library.found` | info | The database of a `missing` library is on the server again with its owner and has tables (or the library never had any); the library is active |
-| `library.prev_kept` | warning | A previous state (`__prev`) was not dropped because no verified backup of it exists or could be taken (`SQS-R055`), or because the journal of a job still pending reconciliation names it (`SQS-R090`) or those jobs could not be read (`SQS-R091`), or because an interrupted `DROP DATABASE` left it invalid (`SQS-R062`) |
+| `library.prev_kept` | warning | A previous state (`__prev`) was not dropped because no verified backup of it exists or could be taken (`SQS-R055`), or because the journal of a job still pending reconciliation names it (`SQS-R090`) or those jobs could not be read (`SQS-R091`), or because an interrupted `DROP DATABASE` left it invalid (`SQS-R062`), or because the audit entry of its expiry or of the sweep could not be written (`SQS-X040`) |
+| `library.purge_blocked` | warning | The purge of a library in the trash waits: its role owns databases the purge does not drop (`SQS-L046`), so the daily pass does not queue it. Emitted by the pass, or by reconciliation for an interrupted purge, once per change; `data.role`, `data.databases`, `data.invalid` (the ones an interrupted `DROP DATABASE` left invalid). The message points to `runbooks/blocked-purge.md`; every pass checks again (docs 11 §7.8) |
 | `library.reconcile_pending` | warning | At a start, reconciliation could not settle an interrupted restore, revert, delete, recovery from the trash, recreate or purge (a check failed, a rename or a catalog write was refused, no rule covers the state of the swap, or a recovery from the trash finds neither its trash database nor one of the library under its name). The message says why, that the library's state and access are left as they are and which databases its journal names are kept; every start tries again until it is settled (docs 11 §7.3, §8). Without a library: the jobs pending reconciliation could not be read, so every `__restore` database is kept, libraries left restoring stay restoring and no previous state is forgotten |
 | `library.credential_rotated`, `library.credential_revealed` | info | Credentials |
 | `backup.started`, `backup.succeeded` | info | Backups; a backup cut by a cancel or a graceful stop emits no `backup.failed` |
@@ -210,12 +214,12 @@ Job types: `library.create`, `library.delete`, `library.untrash`, `library.purge
 | `backup.verify_skipped` | warning | A verification could not run (no space, cancelled, server or tool unavailable); the backup keeps its verification status |
 | `backup.import_source_kept` | warning | An import asked to delete its source kept it: the file in `_import/` changed or was replaced during the import |
 | `backup.stale` | warning | Library without a verified backup for more than the threshold (48 h by default, Settings) |
-| `backup.expired` | info | Retention deleted a backup |
+| `backup.expired` | info | Retention deleted backups of a library (`data.count`); each one also has its `backup.expire` audit entry (docs 08 §9) |
 | `backup.catalog_mismatch` | warning | The catalog check found backup files missing from the volume or files not in the catalog |
 | `backup.path_invalid` | critical | At a start or in the catalog check, catalog rows whose path is outside the backups volume or not valid; sqsolve does not read, restore or delete them until an administrator reviews them (`data.backup_ids`, `runbooks/invalid-backup-path.md`) |
 | `backup.path_unchecked` | error | At a start or in the catalog check, catalog rows whose path could not be checked because of a disk error (`SQS-B045`); while it lasts sqsolve does not read them or count them as verified and retention leaves them alone (`data.backup_ids`; the message carries the first error; `runbooks/invalid-backup-path.md`) |
-| `restore.started`, `restore.succeeded`, `restore.reverted` | info | Restore |
-| `restore.failed` | error | Failed restore (the active library was not touched or was reverted); critical when a swap stopped halfway (`SQS-R053`) or its reopening failed (`SQS-R054`) |
+| `restore.started`, `restore.succeeded`, `restore.reverted` | info | Restore; after a replacement or a revert the message says that the library stays locked to workstations until an administrator reopens it after every workstation closed its projects (ADR 0031) |
+| `restore.failed` | error | Failed restore (the active library was not touched or was reverted); critical when a swap stopped halfway (`SQS-R053`), the lock after it failed (`SQS-R054`) or a rename of the swap could not be told done or not (`SQS-R067`); the last two leave the library closed and the job pending reconciliation (docs 11 §7.2) |
 | `storage.low` | warning at 80 %, error at 90 % | Space; `data.volume` is `db`, `app` or `backups` |
 | `storage.volume_missing` | critical | The backups volume marker is missing, or a volume cannot be measured (`data.volume` is `db`, `app` or `backups`); also when a backup finds the backups volume unmounted or foreign (with the library, without `data.volume`) |
 | `postgres.down`, `postgres.up` | critical, info | Availability: first failed check after it answered, or no answer in the 5 minutes after sqsolve started; `up` only after a `down`, and it ends the grouping window of `down` on every channel |
@@ -309,11 +313,14 @@ rotate the master key or the PostgreSQL superuser password (`08-security.md` §6
 the running server executes it, with the same job locks, and `--wait` follows it until it ends.
 Console actions go through the same services and are recorded in the audit log with actor type
 `cli`, shown as "console". `restore --replace` has the unique job identity of the panel and the
-API (ADR 0028, ADR 0029): repeated while the first one is still queued it prints the same job,
-and with another backup or another choice of `--terminate` it ends with `SQS-J005`. The console
-does not see the jobs the server is running, so the same command repeated while the server
-already runs the replacement queues a second job, which runs after the first (K-03 in
-`19-risks.md` §5).
+API (ADR 0028, ADR 0029): repeated while the same replacement is queued, or running on the
+server, it queues nothing and prints "The same replacement is already running as job <id>; this
+request joined it and queued nothing." (or "queued"), and with another backup or another choice
+of `--terminate` it ends with `SQS-J005`. The console runs no jobs: it counts a running job as
+held while its heartbeat, which the server writes every 10 s, is less than 45 s old (ADR 0032,
+docs 11 §11). A replacement also prints "When it succeeds the library stays locked: reopen it in
+the panel (Danger zone) or the API once every workstation closed its projects." (ADR 0031).
+`library list` shows a library locked after a restore as "Locked after restore".
 
 ## 8. Internal formats
 

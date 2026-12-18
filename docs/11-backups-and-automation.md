@@ -227,11 +227,16 @@ Algorithm (`Retain` in `internal/core/retention.go`, a pure function with proper
    folder that cannot be synced leaves the row as it was and the deletion fails, so a power cut
    never brings back files the catalog calls deleted; the next attempt syncs the folder again
    even if the files are already gone. Housekeeping removes `deleted` rows after 365 days, except
-   rows an export workspace or a previous state still uses. The audit log keeps the history of the
-   backups deleted by hand; a backup that retention deletes has no audit entry, only the
-   `backup.expired` event with the count (events are kept 180 days).
+   rows an export workspace or a previous state still uses. Each deletion has its audit entry,
+   written before the files go (ADR 0026, docs 08 §9): `backup.expire`, actor `system`, target
+   the backup, with `library_id`, `kind`, `started_at` and `file_path`; `accepted`, then `ok` or
+   `failed` with the error. Without the `accepted` entry the backup is kept, files and row, the
+   failure is logged, and the next run deletes it. A deletion whose result entry cannot be written
+   is done and counted, and that is logged too. The backups deleted by hand have their own entry
+   (`backup.delete`).
 5. `failed` and `interrupted` backups: their leftovers are deleted immediately; the row stays
-   30 days, and goes only once the removal of its leftovers is durable. They are listed before
+   30 days, and goes only once the removal of its leftovers is durable. They hold no usable
+   backup, so this cleaning has no audit entry. They are listed before
    step 4 deletes anything: if the list cannot be read, retention of that library stops with
    that error and deletes nothing.
 
@@ -284,30 +289,38 @@ stateDiagram-v2
   restoring --> verifying: pg_restore into slug__restore_id
   verifying --> waiting_sessions: counts and fingerprint match
   waiting_sessions --> blocking: no sessions or terminating them was requested
-  blocking --> swap_1: journal, ALLOW_CONNECTIONS false and terminate sessions
+  blocking --> swap_1: journal, roles NOLOGIN, ALLOW_CONNECTIONS false and terminate sessions
   swap_1 --> swap_2: record slug__prev_mark in the catalog, RENAME active to it
-  swap_2 --> reopen: RENAME restored to slug
-  reopen --> prev_backup: access of the state (ADR 0024), members' role, fingerprint
+  swap_2 --> locked: RENAME restored to slug
+  locked --> prev_backup: maintenance with the restore lock (ADR 0031), members' role, fingerprint
   prev_backup --> done: verified backup of slug__prev_mark itself
   checks --> failed
   restoring --> cleanup_failed
   verifying --> cleanup_failed
   waiting_sessions --> cleanup_failed: 10 min without draining
-  blocking --> cleanup_failed
+  blocking --> cleanup_failed: roles not NOLOGIN (SQS-R063) or another failure
   swap_2 --> cleanup_failed: RENAME failed, original put back
-  cleanup_failed --> failed: DROP slug__restore_id if this job created it, reopen
+  swap_1 --> pending: a rename that cannot be told done or not (SQS-R067)
+  swap_2 --> pending: a rename that cannot be told done or not (SQS-R067)
+  locked --> pending: the lock after the swap failed (SQS-R054)
+  cleanup_failed --> failed: DROP slug__restore_id if this job created it, access of the state before
+  pending --> [*]: reconciliation at the next start (§7.3)
   done --> [*]
   failed --> [*]
 ```
 
-Safety rules of the swap (ADR 0024):
+The `locked` state is the step "Lock until reopened" (`lock_after_swap`) on the job page; jobs
+of earlier versions show it as "Reopen".
+
+Safety rules of the swap (ADR 0024, ADR 0031):
 
 - The job re-validates at run time what the request checked (state `active` or `maintenance`);
   a stale job fails with `SQS-R003` and touches nothing. Every failure path drops only the
   `__restore` database this job created. A replacement has the unique job identity of ADR 0028
   (ADR 0029): a second request with the same backup and the same choice for the open sessions
   while one is queued or running returns the same job; one with another backup or the other
-  choice is refused with `SQS-J005`, which names the job that holds the library. The state is
+  choice is refused with `SQS-J005`, which names the job that holds the library. The console
+  sees the replacement the server is running through its heartbeat (ADR 0032, §11). The state is
   checked first: during the swap itself the library is `restoring` and any new request gets
   `SQS-R003`.
 - The lock is never taken without its journal: if the journal cannot be written, the job fails
@@ -324,11 +337,42 @@ Safety rules of the swap (ADR 0024):
   second rename fails the original goes back under its name and the catalog gets its earlier
   previous state back. If putting it back fails too, the library is marked `missing`, the error
   is `SQS-R053` naming the database that holds the original, and **Revert** puts it back (§7.4).
-- If the renames succeeded but reopening fails, the job fails with `SQS-R054`: the catalog has
-  the library back in its usable state and the previous state recorded, and the access is
-  applied again by reconciliation at the next start or by turning maintenance on and off.
-- A library in maintenance stays in maintenance after the swap: the restored database accepts
-  `sqsolve_admin` and the library roles stay `NOLOGIN`.
+- **Lock after the swap (ADR 0031).** The lock of the swap sets every role of the library
+  `NOLOGIN` first; if it cannot, the job fails with `SQS-R063`, nothing is swapped and the library
+  gets back the access of its state. Then the database stops accepting connections and its
+  sessions are closed. After the second rename the library does not reopen: it ends in
+  `maintenance` with a restore lock that names the job (`restore_lock_job`, `restore_lock_type`,
+  `restore_lock_at`), shown as "Locked after restore". Its roles stay `NOLOGIN` from the lock of
+  the swap on, so a Resolve that kept a project open cannot log in again and save its old edits
+  into the restored data; the restored database accepts `sqsolve_admin`, so backups, a later
+  replace or revert, delete and export keep working, as in maintenance (ADR 0024). This applies
+  whether the library was `active` or in `maintenance` before.
+- **Reopen after the restore.** Only an explicit reopening ends the lock: an administrator with
+  `library.maintenance` confirms that every workstation closed the projects of the library, or
+  quit Resolve, since the restore (the panel's Danger zone, or `POST
+  /api/v1/libraries/{id}/maintenance` with `{"enabled": false, "projects_closed": true}`). Without
+  the confirmation, and when maintenance is turned off the usual way, the answer is `SQS-R064`
+  and nothing changes. The reopening is audited first (`library.maintenance` with `on` false,
+  `restore_lock_job`, `restore_lock_type` and `projects_closed` true, then `ok` or `failed`); it
+  gives `LOGIN` back only to roles whose credential is active (a revoked member stays `NOLOGIN`)
+  and makes the library `active`. A library that is not in maintenance under a restore lock (for
+  example one in the trash) gives `SQS-R065`; one that a newer restore locked again meanwhile, or
+  that changed state, gives `SQS-R066` and stays locked.
+  sqsolve cannot verify the confirmation: it is a statement of the administrator.
+- The lock survives a restart, a cut and a failure. A library deleted while locked comes back
+  locked from the trash, and one recreated after its database was lost while locked comes back
+  locked too. A restore as a new library is not locked.
+- If the renames succeeded but the lock after them fails, the job fails with `SQS-R054` and stays
+  pending reconciliation (§8): the restored data is in place, the roles stay `NOLOGIN` and the
+  next start completes the lock from the journal instead of reopening the library.
+- **A rename whose answer is lost (K-20).** When a rename of the swap returns an error that is
+  not PostgreSQL's own answer (the connection broke, so the server may have applied it), the job
+  looks up the names: the new name taken and the old one free means it took effect, and the swap
+  goes on with a warning in the job log; the opposite means it did not, and the job undoes as for
+  a refused rename. If the names cannot tell, the job changes nothing more, keeps every database
+  and the library `restoring` and closed, and fails with `SQS-R067` (a critical `restore.failed`
+  event); it stays pending reconciliation and the next start completes or undoes the swap from
+  its journal (§7.3).
 - The members' per-database role (`ALTER ROLE ... IN DATABASE ... SET role`) belongs to the old
   database's identity, so it is set again on the new one after every swap, revert and recreate.
 - **Backup of the previous state.** The `pre_restore` backup is taken before the lock, so it
@@ -345,6 +389,7 @@ SQL steps of the swap (as `sqsolve_admin`, which acts as owner of the library's 
 through its membership in the library role, `07` §3 and PoC-01):
 
 ```sql
+ALTER ROLE client_x NOLOGIN;  -- and every member role with an active credential
 ALTER DATABASE client_x ALLOW_CONNECTIONS false;
 SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = 'client_x';
 ALTER DATABASE client_x RENAME TO client_x__prev_202610181930;
@@ -352,6 +397,7 @@ ALTER DATABASE client_x__restore_7f3a91c2 RENAME TO client_x;
 REVOKE CONNECT ON DATABASE client_x FROM PUBLIC;
 GRANT CONNECT, TEMP ON DATABASE client_x TO client_x;
 ALTER DATABASE client_x ALLOW_CONNECTIONS true;
+-- the roles stay NOLOGIN until an administrator reopens the library (ADR 0031)
 ```
 
 `ALTER DATABASE ... RENAME` cannot be run inside a transaction together with the other rename,
@@ -360,14 +406,21 @@ which is why the journal exists.
 Verified on 2026-10-19 (PoC-09, `docs/poc/poc-09-forced-disconnect.md`): with "terminate
 sessions", Resolve 21.1.1 reconnects on its own to the restored database and keeps saving the
 project it had in memory. That is why the guide asks to close the project before replacing and
-reopen it afterwards. sqsolve has no technical safeguard against it; a lock after a replacement
-is on the roadmap (`docs/20-roadmap.md`, `docs/19-risks.md` T-05).
+open it again only after the library is reopened. The lock after the swap (ADR 0031, Proposed,
+`docs/19-risks.md` T-05) refuses that reconnection until an administrator reopens the library.
+Seen on 2026-12-17 (`docs/acceptance/1.3.0.md`, Resolve Studio 21.2.2 on macOS and Linux): a save
+during the lock returns success to the scripting API but fails ("not permitted to log in" in the
+Resolve log) and shows "Critical Error Saving Project"; "Reload Current" then fails with "Unable to
+Open Project" and closing the project brings the first message back, so that workstation has to
+quit Resolve. A workstation that kept a project open without saving during the lock shows nothing,
+and its first save after the reopening wrote its old edits into the restored data.
 
 Seen on screen on 2026-10-26 (acceptance 1.2.2, Resolve 21.1.1 on Linux): Resolve shows no
 dialog, its next save writes its pending changes into the restored database (or fails on a
 foreign key and reloads the project), and without that reload the old contents stay on screen
 until the project is reopened. A revert behaves the same. The replace and revert pages always
-ask to close the project in Resolve on every workstation first.
+ask to close the project in Resolve on every workstation first. Those observations predate the
+lock after the swap.
 
 ### 7.3 Recovery after a cut during the swap
 
@@ -376,19 +429,26 @@ before the lock and before each rename), the databases that exist are observed:
 
 | `slug` exists | `slug__prev_mark` exists | `slug__restore_id` exists | Action |
 |---|---|---|---|
-| Yes | No | Yes | No rename happened (the cut may have been during the lock): drop `__restore`, give back the earlier previous state in the catalog, reopen `slug` with the access of its state, mark failed |
-| No | Yes | Yes | Cut between renames: complete the rename of `__restore` to `slug`, reopen, mark succeeded with a notice |
-| Yes | Yes | No | Swap done: apply the access of the state (grants, `LOGIN` or `NOLOGIN`, members' role), mark succeeded |
-| No | Yes | No | Anomalous: rename `__prev` to `slug`, give back the earlier previous state in the catalog, reopen, mark failed and critical alert |
+| Yes | No | Yes | No rename happened (the cut may have been during the lock): drop `__restore`, give back the earlier previous state in the catalog, give `slug` back the state it had before the swap and the access of that state (the roles the lock set `NOLOGIN` get `LOGIN` back unless it was maintenance), mark failed |
+| No | Yes | Yes | Cut between renames: complete the rename of `__restore` to `slug`, lock the library after the restore (ADR 0031), mark succeeded with a notice |
+| Yes | Yes | No | Swap done: lock the library after the restore (ADR 0031: `maintenance`, roles `NOLOGIN`, grants, members' role), mark succeeded |
+| No | Yes | No | Anomalous: rename `__prev` to `slug`, give back the earlier previous state in the catalog and the state before the swap with its access, mark failed and critical alert |
+
+A swap that reconciliation finds done, or completes, ends as the job would have: the library is
+in `maintenance` with a restore lock that names the interrupted job, and stays closed to its
+workstations until an administrator reopens it (§7.2). The note says so. If that lock cannot be
+written, the swap is not settled (see below): the roles stay `NOLOGIN` and the next start tries
+again. The same applies to a job that failed with `SQS-R054` or `SQS-R067` (§7.2), which stays
+pending reconciliation like an interrupted one.
 
 No case drops `slug` or `slug__prev_mark`. For a revert, the "restored" column is the `__prev`
 being brought back. A swap is settled when a row of the table applied, or when `slug` and
-`slug__prev_mark` are not on the server and no rename was planned yet (journaled while restoring
-the copy) or none of its databases is left: the library then becomes `missing` and the copy, if
-any, is a leftover the sweep drops. If the databases cannot be checked, a rename fails, or only
-the database the swap was bringing in is left after a rename was planned (no row covers it), the
-swap is not settled: nothing is changed and the job stays pending reconciliation (§8), so every
-start tries it again. Until then:
+`slug__prev_mark` are not on the server and no rename was planned yet (journaled while restoring the
+copy) or none of its databases is left: the library then becomes `missing` and the copy, if any, is
+a leftover the sweep drops. If the databases cannot be checked, a rename fails, or only the database
+the swap was bringing in is left after a rename was planned (no row covers it), or the lock after a
+completed swap cannot be written, the swap is not settled: nothing is changed and the job stays
+pending reconciliation (§8), so every start tries it again. Until then:
 
 - the library keeps its state and its access as the cut left them (usually `restoring`);
 - the sweep of `__restore_*` databases keeps every database the journal names: the restored copy
@@ -406,8 +466,11 @@ anything when a newer restore, revert, delete, recreate or recovery from the tra
 succeeded or is itself pending (so a purge that stopped with the trash database still there is
 settled by a later recovery that moved that database back, instead of reporting `SQS-L046` for
 the library's own database), and, for a swap, when the library is no longer `restoring`: a
-pending swap always leaves it `restoring`, which every other operation refuses, so a library in
-any other state moved on (for example it was put in maintenance or moved to the trash). A delete,
+pending swap leaves it `restoring`, which every other operation refuses, so a library in any
+other state moved on (for example it was put in maintenance or moved to the trash). The one
+exception is a lock after the swap (`SQS-R054`) that recorded the library `maintenance` with its
+restore lock before another part of it failed: the next start settles the swap as moved on and
+applies the access of `maintenance`, so the library stays locked (ADR 0031). A delete,
 a recreate or a recovery from the trash tried again only acts on the state the library has then
 (§7.7, §7.8). If the pending jobs themselves cannot be read, reconciliation keeps every
 `__restore_*` database, leaves every library that is `restoring` as it is, forgets no previous
@@ -418,17 +481,21 @@ After that, reconciliation applies to every library without a pending journal th
 state promises (ADR 0024), so a library locked by a cut during a delete or a revert is usable
 again. A library still `restoring` goes back to the state its swap journal recorded
 (`maintenance` stays `maintenance`, closed to its roles; otherwise `active`), or becomes
-`missing` with a `library.missing` event when its database is not on the server.
+`missing` with a `library.missing` event when its database is not on the server. A library with
+a restore lock never becomes `active` this way: it stays in `maintenance`, with its roles
+`NOLOGIN`, until an administrator reopens it (ADR 0031).
 
 ### 7.4 Revert
 
 For 7 days (configurable), "Revert" performs the inverse swap: the current active one becomes
 `slug__prev_<new mark>` and the previous `__prev` goes back to `slug`. It also leaves a prior
 `pre_restore` backup and, after the swap, a verified backup of the new `__prev` itself. It is
-available for libraries in `active` or `maintenance` (it keeps maintenance) and in `missing`:
-there, with no database to swap with, it renames the `__prev` back to `slug` and the library
-becomes active (the way out of `SQS-R053`). Otherwise it fails with `SQS-R051`. A second request
-while one is queued or running returns the same job.
+available for libraries in `active` or `maintenance` and in `missing`: there, with no database
+to swap with, it renames the `__prev` back to `slug` (the way out of `SQS-R053`). Otherwise it
+fails with `SQS-R051`. A second request while one is queued or running returns the same job.
+Its lock, the lock after it and the reopening are those of a replacement (§7.2, ADR 0031): a
+revert, also of a `missing` library, ends in `maintenance`, locked after the restore, until an
+administrator reopens it.
 
 A `__prev` database is dropped only with a **verified backup of that database itself**: the one
 taken after its swap, unless it is blocked (§3), or one taken right then (the database is opened to
@@ -446,17 +513,34 @@ marker (`SQS-S001` when it is missing) in place of `SQS-R055`. This applies to:
   purge is queued;
 - the `__prev` superseded by a newer restore;
 - the purge of a library in the trash, which first checks the role's other databases (§7.8),
-  handles the `__prev` before any other drop and stops without dropping anything if it cannot be
-  backed up;
-- orphan `__prev` databases owned by the library's role that no row points to (left by older
-  versions or by a cut), once older than the retention for previous states.
+  handles its previous states (the orphans described below, then the one the catalog names)
+  before it drops the trash database, and stops before that drop if one cannot be backed up;
+- orphan `__prev` databases owned by the role of a library in `active` or `maintenance` that no
+  row points to (left by older versions or by a cut), once older than the retention for previous
+  states (3650 days while the stored settings cannot be read, `08-security.md` §4). Only the
+  names sqsolve gives (`<slug>__prev_<yyyymmddhhmm>`) count as orphans; the purge handles those
+  of a library in the trash, whatever their age.
+
+The expiry and the orphan sweep are drops sqsolve makes on its own, outside any job someone
+asked for, so each has its audit entry (ADR 0026, docs 08 §9): `library.prev_expire` for the
+expiry, `library.prev_sweep` for an orphan, actor `system`, target the library, with `slug`,
+`database` and `backup_id` (the verified backup of that database that covers it; the expiry
+adds `expired_at`). The entry is written once the database is known to be there and covered,
+right before the `DROP DATABASE`: `accepted`, then `ok` or `failed` with the error. Without the
+`accepted` entry nothing is dropped: the `__prev` is kept with `SQS-X040` and a
+`library.prev_kept` warning, the catalog still names it, and the next pass tries again. A drop
+whose result entry cannot be written (`SQS-X041`) is done and logged as a warning. The other
+drops are steps of a job that has its own entries (`restore.replace`, `restore.revert`,
+`library.purge`).
 
 None of them drops a `__prev` that the journal of a restore or revert still pending
 reconciliation names (§7.3): it is kept with `SQS-R090` and a `library.prev_kept` warning until
 a start settles that journal. If the pending jobs or their journals cannot be read, the `__prev`
 is kept too (`SQS-R091`). Nor do they drop, or count as dropped, a `__prev` that an interrupted
 `DROP DATABASE` left invalid (`07` §10): it is kept with `SQS-R062` and a `library.prev_kept`
-warning, the expiry does not forget it, and an administrator drops it by hand.
+warning, the expiry does not forget it, and an administrator drops it by hand
+(`runbooks/blocked-purge.md`). These checks come before the audit entry, so a kept `__prev`
+leaves no entry.
 
 At every start, reconciliation forgets a previous state whose database is no longer on the
 server (for example after a revert of a `missing` library cut after its rename, which leaves the
@@ -522,7 +606,9 @@ fails the job error says so after the cause (check that database before recreati
 recreates the roles of active credentials that are gone with the library's connection limit,
 restores, applies the access of `active` (including the members' per-database role) and keeps
 tracking a `__prev` that is still on the server (a check of the `__prev` that fails keeps it
-tracked, with a warning in the job log).
+tracked, with a warning in the job log). A library that lost its database while locked after a
+restore comes back locked: in `maintenance`, its roles `NOLOGIN`, until an administrator reopens
+it (§7.2, ADR 0031); one that was not locked comes back `active`.
 
 At every start, reconciliation looks at a database with the name of a `missing` library and the
 library's role as owner before adopting it: it connects and reads its structure. A database that
@@ -583,7 +669,13 @@ with `SQS-L055`, lock undone, if the journal of the move cannot be written); unt
 `slug__trash_<mark>` (the point of no return), any failure gives the library back the access of
 its state (`LOGIN` for active credentials, database open; `NOLOGIN` in maintenance). Sessions of
 a superuser cannot be closed by `sqsolve_admin`: that is logged, and if one is still connected
-the rename fails with `SQS-L052` and the lock is undone. After a cut, reconciliation undoes the
+the rename fails with `SQS-L052` and the lock is undone. A rename that returns an error which is
+not PostgreSQL's own answer (the connection broke, so the server may have applied it; K-20) is
+looked up by name: the database under its trash name and the old name free means it moved, and
+the delete goes on with a warning in the job log; the opposite means it did not, and the lock is
+undone. If the names cannot tell, nothing more is changed: the library stays closed, the job
+fails with `SQS-L083` and stays pending reconciliation, and the next start completes or undoes
+the move from its journal as after a cut. After a cut, reconciliation undoes the
 lock only when it could check that the database was not moved, and completes the move to the
 trash when it finds the database under its trash name. If the check fails, or the move it finds
 cannot be recorded in the catalog, nothing is changed and the job stays pending reconciliation:
@@ -606,15 +698,17 @@ database still exists (`SQS-L051`) and that no database has the library's name (
 an invalid one an interrupted `DROP DATABASE` left, which would refuse the rename); a lookup that
 fails stops it with that error, with nothing renamed and no journal. It writes its
 journal before renaming the trash database back and stops with `SQS-L057`, with
-nothing renamed, if it cannot. From then on any failure, a refused rename included (its answer
-may have been lost after PostgreSQL committed it), fails the job with `SQS-L058` and leaves it
-pending reconciliation, as a stop does. The next start finishes it from its journal: if the
-trash database is still there, the library stays in the trash and can be recovered again; if the
-database is back under the library's name, the library is recorded active and gets its access
-and its backup schedule back, and a `library.restored_from_trash` event says so. If neither is on
-the server, or a check or a write fails at the start, nothing more is changed and the job stays
-pending, with a `library.reconcile_pending` warning at every start. A library in the trash
-without a database has nothing to move back and writes no journal.
+nothing renamed, if it cannot. From then on any failure, a refused rename included (its answer may
+have been lost after PostgreSQL committed it), fails the job with `SQS-L058` and leaves it pending
+reconciliation, as a stop does. The next start finishes it from its journal: if the trash database
+is still there, the library stays in the trash and can be recovered again; if the database is back
+under the library's name, the library is recorded active and gets its access and its backup schedule
+back, and a `library.restored_from_trash` event says so. A library deleted while locked after a
+restore comes back locked, by the job or by reconciliation: in `maintenance`, its roles `NOLOGIN`,
+until an administrator reopens it (§7.2, ADR 0031). If neither is on the server, or a check or a
+write fails at the start, nothing more is changed and the job stays pending, with a
+`library.reconcile_pending` warning at every start. A library in the trash without a database has
+nothing to move back and writes no journal.
 
 Delete, recover and purge have the unique job identity of ADR 0028 (ADR 0029): a second
 request while one is queued or running returns the same job and writes no audit entry of its
@@ -624,36 +718,61 @@ ends. A purge started by hand and the purge of expired trash (§12) are one job,
 queued first. The purge of expired trash is queued with its own audit entry (`library.purge`,
 actor `system`, docs 08 §9), so the job has an `accepted` entry and a result whoever queued it;
 without that entry it is not queued, the pass logs a warning with `SQS-X040` and the library
-stays in the trash until a later pass.
+stays in the trash until a later pass. Before it queues one, the pass checks the databases of the
+library role, read only, as the purge does (below): while one that the purge does not drop stops
+it, the pass queues nothing, so there is no failed job and no audit entry at every pass. It logs
+`Not purging <slug> yet` with the `SQS-L046` text and emits a `library.purge_blocked` warning
+that names those databases (`data.databases`, the invalid ones in `data.invalid`) and points to
+`runbooks/blocked-purge.md`, once per change: not again while the newest such warning of the
+library names the same databases (events are kept 180 days, so a block that lasts longer is
+reported again). The page of the library lists them in the "In the trash" card. Every pass
+checks again, so the first pass after an administrator dropped them, or gave them another owner,
+queues the purge. A check that cannot look does not hold the purge back, since nothing is known
+to stop it: it is logged, and the purge checks again when it runs (`SQS-L047` if it still cannot
+look). A purge asked by hand is not held back: it runs and stops with `SQS-L046`.
 
 Purge (`library.purge`) of a library with a trash database first checks its final backup
 (`check_backup`): without a verified one that is not blocked it stops with `SQS-L045`, and while
 the backups volume is not this installation's (§3) with the error of the marker, both before
 anything is journaled or dropped. It then checks that the library's role owns no database other
-than the ones the purge drops itself: the trash database and the previous state. Any other one is
-a manual decision (for example a database created with the wrong name during the initialization
-window, a previous state no row points to, or a previous state that an interrupted `DROP
-DATABASE` left invalid, which sqsolve never drops): the purge stops with `SQS-L046` before
-anything is journaled or dropped, and the library stays in the trash with its database, where it
-can still be recovered. If the check cannot look, the purge stops with `SQS-L047`, also with
-nothing dropped.
-It then journals what it is about to drop, the trash database and the previous state (`SQS-L047`
-without the journal), drops the previous state, the trash database and the roles, and records the
-library `purged` (credentials revoked, state and schedules) in one transaction. Every lookup and
-write is checked, and the role's databases are listed again right before the roles are dropped:
-one that appeared meanwhile stops the purge with `SQS-L046` and the roles are kept. A failure
-after a drop, or while the roles are dropped (also for a library that had no database to drop),
-never ends as success: the job fails with `SQS-L047` and stays pending
-reconciliation, and the next start finishes it from its journal (the roles are dropped and the
-library is recorded `purged`; a purge cut before it dropped the previous state or the trash
-database leaves the library in the trash, where it can be purged again). A journal written by
-1.2.3 or earlier does not name the previous state; reconciliation also looks at the one the
-catalog names. If reconciliation finds another database of the role once those are gone, it
-changes nothing and reports `SQS-L046` with a `library.reconcile_pending` warning at every start
-until that database is reviewed. The backups are always kept. Running the purge again also
-finishes it. The purge of expired items (§12) drops an expired previous state before it queues
-the purge of the same library, and a purge that finds its previous state already dropped and
-forgotten (the expiry runs without the library's lock) goes on.
+than the ones the purge drops itself: the trash database the catalog names (in any condition: one
+that an interrupted `DROP DATABASE` left invalid is dropped too, covered by the final backup just
+checked), the previous state the catalog names and the orphan previous states, `__prev` databases
+with the names sqsolve gives (`<slug>__prev_<yyyymmddhhmm>`) that no row points to, while
+PostgreSQL can open them. Any other one is a manual decision (for example a database created
+with the wrong name during the initialization window, or a previous state that an interrupted
+`DROP DATABASE` left invalid, which sqsolve never drops, `07` §10): the purge stops with
+`SQS-L046` before anything is journaled or dropped, and the library stays in the trash with its
+database, where it can still be recovered. The error names each database, marks the invalid ones
+(`invalid: an interrupted DROP DATABASE left it`) and says to review each one and drop it or give
+it another owner; `runbooks/blocked-purge.md` has the steps. If the check cannot look, the purge
+stops with `SQS-L047`, also with nothing dropped.
+It then journals what it is about to drop, the trash database, the previous state and the orphan
+previous states (`SQS-L047` without the journal), drops the orphan previous states, the previous
+state, the trash database and the roles, and records the library `purged` (credentials revoked,
+state and schedules) in one transaction. Each previous state goes only with a verified backup of
+that database itself, taken right then when there is none (§7.4); one that cannot be backed up
+stops the purge with `SQS-R055` (or the error of the marker) before the trash database is
+dropped, and the library stays in the trash without waiting for reconciliation; the next purge
+goes on from there. Every lookup and write is checked, and the role's databases are listed again
+right before the roles are dropped: one that appeared meanwhile stops the purge with `SQS-L046`
+and the roles are kept. A failure after a drop, or while the roles are dropped (also for a
+library that had no database to drop), never ends as success: the job fails with `SQS-L047` and
+stays pending reconciliation, and the next start finishes it from its journal (the roles are
+dropped and the library is recorded `purged`; a purge cut before it dropped a previous state or
+the trash database leaves the library in the trash, where it can be purged again). A journal
+written by 1.2.3 or earlier does not name the previous state, and one written by 1.2.6 or earlier
+names no orphan; reconciliation also looks at the previous state the catalog names.
+Reconciliation never drops anything for a purge and settles it at the first start it can check:
+a database the journal names that an interrupted `DROP DATABASE` left invalid leaves the library
+in the trash (the next purge drops an invalid trash database; an invalid previous state waits for
+an administrator, with the `library.purge_blocked` warning), and so does another database of the
+role found once those are gone: the note gives the `SQS-L046` text, the warning names that
+database, and the next purge finishes the job once it is dealt with. Neither is reported again
+at the next start. The backups are always kept. Running the purge again also finishes it. The
+purge of expired items (§12) drops an expired previous state before it queues the purge of the
+same library, and a purge that finds its previous state already dropped and forgotten (the
+expiry runs without the library's lock) goes on.
 
 ## 8. Failures and interruptions
 
@@ -669,7 +788,8 @@ forgotten (the expiry runs without the library's lock) goes on.
 | Cut during the lock of a delete or a revert | Journal written before the lock | The lock is undone; reconciliation applies to every library the access of its state (ADR 0024) |
 | Cut during a recovery from the trash | Journal written before the rename | Trash database still there: the library stays in the trash. Database back under the library's name: the recovery is completed (active, access and backup schedule) (§7.8) |
 | Cut during a recreate before its comparison | Journal written before creating the database | Cut during `pg_restore`: the empty database it created is dropped and the library stays `missing`. Cut after `pg_restore` committed: the database has tables and is kept and adopted without the comparison. Check not finished: kept, library left `missing`, tried again at every start (§7.7) |
-| A delete, a recovery from the trash, a recreate or a purge that fails after its irreversible step | The job fails (`SQS-L056`, `SQS-L058`, `SQS-R060`, `SQS-L047`) and stays pending reconciliation | The next start records the move to the trash, finishes the recovery from the trash (or leaves the library in the trash if its database was not moved), adopts the restored database, or finishes the purge from its journal (§7.7, §7.8) |
+| A delete, a recovery from the trash, a recreate or a purge that fails after its irreversible step | The job fails (`SQS-L056`, `SQS-L058`, `SQS-R060`, `SQS-L047`) and stays pending reconciliation | The next start records the move to the trash, finishes the recovery from the trash (or leaves the library in the trash if its database was not moved), adopts the restored database, or finishes the purge from its journal; a purge whose `DROP DATABASE` was interrupted (an invalid database) or whose role owns another database leaves the library in the trash, settled, with a `library.purge_blocked` warning when an administrator has to act (§7.7, §7.8) |
+| A replace or revert whose lock after the swap fails, or one of whose renames, or the rename of a delete to the trash, returns an error that is not PostgreSQL's answer and the names cannot tell whether it took effect (K-20) | The job fails (`SQS-R054`, `SQS-R067`, `SQS-L083`) and stays pending reconciliation | Nothing more is changed and the library stays closed to its workstations; the next start completes the lock after the swap, completes or undoes the swap, or completes or undoes the move to the trash from its journal (§7.2, §7.3, §7.8) |
 | A journal that reconciliation cannot settle (a check fails, a rename or a catalog write is refused, a swap state no rule covers, a recovery from the trash that finds neither its trash database nor one of the library under its name) | The interrupted restore, revert, delete, recovery from the trash, recreate or purge stays pending reconciliation; the 90-day job purge keeps it | Nothing is changed: the library keeps its state and access, the databases its journal names are kept (the `__restore_*` sweep skips them, a `__prev` is kept with `SQS-R090`, or `SQS-R091` when the pending jobs cannot be read), note and warning `library.reconcile_pending` at every start; every start tries again until it is settled, and a journal whose library moved on since is settled without changes (§7.3, §7.7, §7.8) |
 | The jobs pending reconciliation cannot be read | Reading them at a start fails | Every `__restore_*` database is kept, libraries left `restoring` stay so, no previous state is forgotten; warning `library.reconcile_pending` without a library; tried again at every start (§7.3) |
 | A database with the name of a `missing` library is on the server | Reconciliation at every start connects and reads its structure (a database closed to connections is opened for the check) | Adopted (`active`, `library.found`) only when it has tables or the library never had any; otherwise kept, neither adopted nor dropped, closed to connections (also when found open), warning `library.missing` (§7.7) |
@@ -727,10 +847,10 @@ through `_import/` and the normal import (§7.6).
 stateDiagram-v2
   [*] --> queued
   queued --> running: free worker and locks available
-  queued --> cancelled: cancel
+  queued --> cancelled: cancel (any type)
   running --> succeeded
   running --> failed
-  running --> cancelled: cancel (if the type allows it)
+  running --> cancelled: cancel (if the type allows it while running)
   running --> interrupted: process restart or graceful stop
   failed --> queued: retry if idempotent
   interrupted --> queued: retry if idempotent
@@ -748,11 +868,22 @@ stateDiagram-v2
   library) excludes everything; read mode (backup, verification, import, export from a backup)
   admits other reads. System jobs take no library lock. Heavy jobs (backups, verifications,
   restores, imports, exports, delete, optimization) also need a free heavy slot.
-- Cancellable: `backup.create`, `backup.verify`, `backup.export`, `backup.import`, `restore.new`
-  and `system.vacuum`. Not cancellable: `restore.replace`, `restore.revert`, `restore.recreate`,
-  the library jobs (create, delete, recover, purge) and the other system jobs. A backup cut by a
-  cancel or a graceful stop ends `interrupted`, without a `backup.failed` event. A job that has
-  already ended is not cancelled: `SQS-J006` (`409` in the API).
+- Cancel while queued: a queued job of any type can be cancelled (the panel offers it on the
+  job page, `cancellable` is `true` in the API). It never starts: a destructive job (restore by
+  replacing, revert, recreate, move to the trash, recover from it, purge) cancelled while queued
+  leaves its library as it was, and the entry of its own action gets its result (`failed`, state
+  `cancelled`). What the request prepared is given up at once: a library whose creation or
+  restore as a new library was cancelled is purged ("[creation cancelled before it started]" in
+  its notes; nothing was created on the server and its identifier is free again; if that write
+  fails, the next start purges it like any library left being prepared), and the workspace of a
+  cancelled export from a backup fails with `SQS-B094`, so the export can be prepared again at
+  once.
+- Cancel while running: `backup.create`, `backup.verify`, `backup.export`, `backup.import`,
+  `restore.new` and `system.vacuum`. Not while running (`SQS-J003`, `409` in the API):
+  `restore.replace`, `restore.revert`, `restore.recreate`, the library jobs (create, delete,
+  recover, purge) and the other system jobs. A backup cut by a cancel or a graceful stop ends
+  `interrupted`, without a `backup.failed` event. A job that has already ended is not
+  cancelled: `SQS-J006` (`409` in the API).
 - Who may cancel or retry: whoever may start the operation of the job's type (its `Action`):
   `backup.create` for a backup, `restore.replace` for a restore by replacing and a recreate,
   `library.delete` for trash, recover and purge, administrators for system jobs. The panel and
@@ -775,6 +906,16 @@ stateDiagram-v2
   never on the cancelled job context. If it still fails, the row stays `running` until the next
   start marks it `interrupted`; meanwhile it does not hold back new runs of the same type and
   library (schedules keep creating jobs).
+- Heartbeat (ADR 0032): the server writes `heartbeat_at` on every job it runs when the job starts
+  and every 10 s while it runs; a write that fails is logged and the next tick tries again. The
+  server itself does not read it: it knows which jobs it runs. A console process runs no jobs, so
+  for a unique job (ADR 0028, ADR 0029) it counts a `running` row as holding the identity only
+  while its heartbeat is less than 45 s old: `sqsolve restore --replace` repeated while the
+  server runs the same replacement joins that job, and with other parameters it gets `SQS-J005`,
+  as for a queued job. A row whose heartbeat stopped (the server stopped or was cut) holds
+  nothing; the next start marks it `interrupted`. A console request made in the first 45 s after
+  the server was cut joins the interrupted job instead of queueing a new one; ask again after
+  the next start.
 - The dispatcher reads the queue 50 rows at a time and skips blocked jobs (library locked, heavy
   slot taken), so a full page of blocked jobs does not starve runnable ones further down. A
   panic in the dispatcher or the scheduler is logged, recorded as a critical

@@ -375,6 +375,29 @@ func TestAPILibraryLifecycleWithPostgreSQL(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// The replaced library is locked after the restore (ADR 0031) until it is
+	// reopened with the confirmation that every workstation closed its
+	// projects.
+	var locked LibraryDTO
+	decodeInto(t, e.call(t, "GET", "/api/v1/libraries/"+l.ID, e.read, "", false), &locked)
+	if locked.State != "maintenance" || locked.StateLabel != "Locked after restore" || locked.RestoreLock == nil ||
+		locked.RestoreLock.JobID != rj.ID || locked.RestoreLock.JobType != core.JobRestoreReplace || locked.RestoreLock.Since == nil {
+		t.Fatalf("library after the replacement: %+v", locked)
+	}
+	wantProblemPrefix(t, "reopen without the confirmation", e.call(t, "POST", "/api/v1/libraries/"+l.ID+"/maintenance", e.admin, `{"enabled":false}`, false),
+		422, "SQS-R064 wedding is locked after a restore (job "+rj.ID+"): confirm that every workstation closed the projects of this library, or quit Resolve, before reopening it")
+	r = e.call(t, "POST", "/api/v1/libraries/"+l.ID+"/maintenance", e.admin, `{"enabled":false,"projects_closed":true}`, false)
+	if r.status != 200 {
+		t.Fatalf("reopen: %d %s", r.status, r.body)
+	}
+	var open LibraryDTO
+	decodeInto(t, e.call(t, "GET", "/api/v1/libraries/"+l.ID, e.read, "", false), &open)
+	if open.State != "active" || open.StateLabel != "Active" || open.RestoreLock != nil || strings.Contains(e.call(t, "GET", "/api/v1/libraries/"+l.ID, e.read, "", false).body, "restore_lock") {
+		t.Fatalf("library after reopening: %+v", open)
+	}
+	if !e.hasEntry(t, l.ID, "library.maintenance", audit.OK) {
+		t.Fatal("no audit entry for the reopening")
+	}
 
 	// With the audit log down, neither a creation nor a restore as new
 	// queues its job (ADR 0026).

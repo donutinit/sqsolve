@@ -4,6 +4,7 @@ package web
 
 import (
 	"archive/zip"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,7 +90,10 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	if tab == "" {
 		tab = "general"
 	}
-	data := map[string]any{"Tab": tab, "Settings": s.A.Svc.Settings(ctx), "Cfg": s.A.Cfg, "InstanceID": s.A.InstanceID,
+	// Stored settings that cannot be read are not shown: the General form
+	// would offer the stand-in values for saving (SQS-C036).
+	st, err := s.A.Svc.LoadSettings(ctx)
+	data := map[string]any{"Tab": tab, "Settings": st, "SettingsErr": humanError(err), "Cfg": s.A.Cfg, "InstanceID": s.A.InstanceID,
 		"CheckOptions": []int{5, 10, 15, 30, 60}}
 	switch tab {
 	case "users":
@@ -119,9 +123,19 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "settings", "Settings", "settings", data)
 }
 
+// settingsGeneral merges the General form into the stored settings; without
+// them it saves nothing (SQS-C036).
 func (s *Server) settingsGeneral(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	st := s.A.Svc.Settings(ctx)
+	if err := s.A.Svc.UpdateSettings(r.Context(), principalOf(r).Actor(), func(st *core.Settings) { generalForm(r, st) }); err != nil {
+		s.fail(w, r, "/settings", err)
+		return
+	}
+	s.ok(w, r, "/settings", "Settings saved.")
+}
+
+// generalForm copies the fields of the General form into st; a number that
+// does not parse keeps the value st has.
+func generalForm(r *http.Request, st *core.Settings) {
 	st.InstanceName = strings.TrimSpace(r.FormValue("name"))
 	st.AdvertisedHost = strings.TrimSpace(r.FormValue("host"))
 	st.InitWindowMinutes = atoi(r.FormValue("init_window"), st.InitWindowMinutes)
@@ -149,11 +163,6 @@ func (s *Server) settingsGeneral(w http.ResponseWriter, r *http.Request) {
 	st.DefaultPolicy.KeepDaily = atoi(r.FormValue("keep_daily"), st.DefaultPolicy.KeepDaily)
 	st.DefaultPolicy.KeepWeekly = atoi(r.FormValue("keep_weekly"), st.DefaultPolicy.KeepWeekly)
 	st.DefaultPolicy.KeepMonthly = atoi(r.FormValue("keep_monthly"), st.DefaultPolicy.KeepMonthly)
-	if err := s.A.Svc.SaveSettings(ctx, principalOf(r).Actor(), st); err != nil {
-		s.fail(w, r, "/settings", err)
-		return
-	}
-	s.ok(w, r, "/settings", "Settings saved.")
 }
 
 // maxPEM bounds each uploaded certificate or key file.
@@ -250,7 +259,8 @@ func (s *Server) userPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // userDisableTOTP removes another user's second factor. While the
-// installation requires it for administrators, an administrator's cannot be
+// installation requires it for administrators, or while the stored settings
+// cannot be read (SQS-C037), an administrator's cannot be
 // removed from the panel; a lost one is reset from the container console
 // (`sqsolve admin disable-totp`), and that account is then sent to enroll
 // again at its next request.
@@ -261,9 +271,11 @@ func (s *Server) userDisableTOTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, back, err)
 		return
 	}
-	if target.Role == auth.RoleAdmin && s.A.Svc.Settings(r.Context()).TOTPRequiredAdmins {
-		s.fail(w, r, back, auth.ErrTOTPRequired)
-		return
+	if target.Role == auth.RoleAdmin {
+		if required, err := s.A.Svc.AdminSecondFactorRequired(r.Context()); err != nil || required {
+			s.fail(w, r, back, cmp.Or(err, auth.ErrTOTPRequired))
+			return
+		}
 	}
 	if err := s.A.Auth.DisableTOTP(r.Context(), principalOf(r).Actor(), target.ID); err != nil {
 		s.fail(w, r, back, err)
@@ -400,7 +412,12 @@ func (s *Server) diagnostics(w http.ResponseWriter, r *http.Request) {
 	add("config.json", map[string]any{"listen": cfg.Listen, "app_dir": cfg.AppDir, "backup_dir": cfg.BackupDir, "pg_dir": cfg.PGDir,
 		"pg_socket": cfg.PGSocket, "pg_port": cfg.PGPort, "uid": cfg.UID, "gid": cfg.GID, "workers": cfg.Workers, "tz": cfg.Location.String(),
 		"insecure_http": cfg.InsecureHTTP})
-	add("settings.json", s.A.Svc.Settings(ctx))
+	// The stand-in values are not the installation's: the error says why.
+	if st, err := s.A.Svc.LoadSettings(ctx); err != nil {
+		add("settings.json", map[string]string{"error": err.Error()})
+	} else {
+		add("settings.json", st)
+	}
 	add("doctor.json", app.Doctor(ctx, s.A))
 	for _, f := range []string{"postgresql.conf", "pg_hba.conf"} {
 		if b, err := os.ReadFile(filepath.Join(s.A.Cfg.PGConfDir(), f)); err == nil {

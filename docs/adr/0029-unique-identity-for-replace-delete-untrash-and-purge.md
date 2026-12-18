@@ -1,7 +1,7 @@
 # ADR 0029. Replace, delete, recover and a purge by hand are unique jobs
 
 **Status:** Accepted (2026-11-13), Diego's decision. Extends the list of operations of ADR 0028; the definition
-of `jobs.Unique` does not change.
+of `jobs.Unique` does not change. Point 5 replaced by ADR 0032 (Proposed).
 
 **Context.** ADR 0028 applied the unique job identity to revert, recreate and the purge of
 expired trash, and left restore by replacing, delete and a purge asked by hand out; it did not

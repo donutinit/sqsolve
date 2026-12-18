@@ -5,6 +5,92 @@ from here (`.github/workflows/release.yml`).
 
 ## [Unreleased]
 
+## [1.3.0] To be confirmed
+
+Stabilization release before maintenance mode. It enforces what 1.2.6 asked for after a replace
+or revert and fixes the known issues of 1.2.6 (K-03, K-12 to K-20).
+
+- Locked after a restore (T-05, ADR 0031). A replace or revert sets the library roles `NOLOGIN`
+  before the swap (`SQS-R063` if it cannot, and nothing is swapped), and the library stays locked
+  afterwards: state `maintenance`, shown as "Locked after restore" in the panel, the API
+  (`restore_lock`, `state_label`), `sqsolve library list` and the dashboard. A Resolve that kept
+  the project open can no longer reconnect and save its old edits into the restored data. An
+  administrator reopens it in the Danger zone, confirming that every workstation closed the
+  projects of the library or quit Resolve (`projects_closed`; without it `SQS-R064`). The
+  reopening is audited and gives `LOGIN` back only to active credentials. The lock survives
+  restarts, cuts and failures, a delete and recover, and a recreate. Backups, a later replace or
+  revert, delete and export keep working while it is locked. Checked with Resolve Studio 21.2.2
+  on macOS and Linux (`docs/acceptance/1.3.0.md`): a workstation that saves during the lock
+  shows "Critical Error Saving Project" and cannot close the project until the reopening, so it
+  has to quit Resolve; the library page says so. The reopening still rests on the
+  administrator's word: a workstation that kept a project open without saving wrote its old
+  edits after a reopening confirmed without asking it.
+- A lost answer to a rename (K-20). When the rename of a delete to the trash, or either rename of
+  a swap, fails without PostgreSQL's own answer, sqsolve looks at the names: a rename that took
+  effect goes on, one that did not is undone as before, and one it cannot tell keeps the library
+  closed and is left to reconciliation at the next start (`SQS-L083`, `SQS-R067`). Before, the
+  delete undid its lock and the data stayed under an unrecorded trash name.
+- The console joins the replacement the server is running (K-03, ADR 0032). Running jobs write a
+  heartbeat; `sqsolve restore --replace` repeated while the server runs the same replacement
+  joins it and says so, and different parameters get `SQS-J005`.
+- Stored settings that cannot be read no longer weaken the configuration (K-13). Until a read
+  works, the second factor is required of administrators in the panel and the API, removing an
+  administrator's second factor is refused (`SQS-C037`), the trash and previous-state periods
+  count as 3650 days, a library that becomes active meanwhile takes the largest retention, and
+  the experimental exports stay off. Settings, General shows the error instead of a form of
+  factory values; every save is refused with `SQS-C036`, and the setup wizard refuses before it
+  creates the administrator. The failure (`SQS-C035`) is logged when it starts and ends, listed
+  under Attention, and fails the new "Stored settings" check of Health and `sqsolve doctor`.
+- The purge of a library in the trash (K-12). The daily pass no longer queues a purge that would
+  fail every day: while the library role owns a database the purge does not drop, a
+  `library.purge_blocked` warning names those databases once and the library page lists them
+  (`docs/runbooks/blocked-purge.md`). The purge drops the orphan previous states of the library,
+  each only with a verified backup of its own, and an interrupted purge that left an invalid
+  database no longer stays pending reconciliation at every start. `SQS-L046` names each database
+  and marks invalid ones; the backup page shows the database a backup was taken from.
+- Audit of automatic deletions (K-14). Backups deleted by retention, expired previous states and
+  orphan previous states dropped by the daily pass have audit entries (`backup.expire`,
+  `library.prev_expire`, `library.prev_sweep`, actor `system`) written before the deletion;
+  without them nothing is deleted.
+- API status codes (K-15). Every route answers `500` when it cannot read or write the catalog and
+  `404` for a library, backup, job or credential that does not exist.
+  `GET /libraries/{id}/connection` and `POST /libraries/{id}/connection/reveal` answer `404`
+  with `SQS-L002` or `SQS-L030` instead of `422`, and a reveal records no audit entry for what
+  does not exist. A catalog that cannot be read no longer makes an identifier look free.
+- Cancel queued jobs (K-16). A queued job of any type can be cancelled from its page (the API
+  `cancellable` field is true for every queued job). A creation or restore as new cancelled while
+  queued is purged at once, and a cancelled export preparation can be prepared again at once.
+- The panel key (K-17). `app/tls/panel.key` is checked like the other secrets: sqsolve refuses to
+  start when others can read it (`SQS-C020`), an uploaded certificate whose key stays readable is
+  not put in use (`SQS-C101`), `sqsolve doctor` and Health check it, and `sqsolve-init` sets it
+  back to 0600.
+- Export preparation errors (K-18). A failed preparation of an export from a backup stores and
+  shows a short coded error (`SQS-B092` to `SQS-B094`) instead of the whole `pg_restore` output,
+  which goes to the sqsolve log. Errors stored by earlier versions are shown as `SQS-B095`.
+- Access before state (K-19). A new library becomes `awaiting_init` (or `active` with the
+  empty-database strategy) only once PostgreSQL has loaded its `pg_hba.conf` lines. Restore as
+  new, recreate, recovery from the trash and reopening the initialization window follow the same
+  order. The `library.create` job opens the initialization window in its `network_access` step.
+
+**Upgrade**. With the `1` tag, `docker compose pull` and `docker compose up -d` (TrueNAS:
+Update). The PostgreSQL image is the same as in 1.2.6 (`postgres:18.7-trixie`), so the `postgres`
+line does not change. Two catalog migrations (`0008`, the heartbeat of jobs; `0009`, the restore
+lock of libraries); sqsolve keeps a copy of the catalog taken before them in
+`app/state-backups`. After the upgrade, every replace and revert leaves the library locked until
+an administrator reopens it: tell the editors, and include the reopening in your restore
+procedure (`docs/runbooks/restore-and-revert.md`). API clients that turn maintenance off with
+`{"enabled": false}` get `SQS-R064` for a locked library until they send `"projects_closed":
+true`; clients that relied on `422` for catalog failures or for an unknown library or credential
+get `500` or `404`.
+
+**Rollback**. First reopen every library locked after a restore, with every project closed, and
+check that Activity shows no "reconciliation pending" warning. Then use image `1.2.6` with the
+SQLite copy `app/state-backups/sqsolve-before-0008-*.db` (`docs/runbooks/upgrade.md`); 1.2.6
+refuses the migrated catalog (`SQS-X012`). Changes made since the upgrade are lost with the copy;
+"Rebuild the catalog" brings back the backups taken since. A library created since the upgrade is
+not in the copy: `sqsolve doctor` lists its database outside the catalog, and its backups come back
+with the rebuild. Under 1.2.6 a replace or revert opens the library again right after the swap.
+
 ## [1.2.6] 2026-12-17
 
 - Save and close projects before maintenance. Resolve Studio 21.2.2 on Linux lost edits

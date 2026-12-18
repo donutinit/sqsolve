@@ -14,7 +14,7 @@
 
 {{define "jobstate"}}{{template "badge" (dict "tone" (jobtone .State) "label" .State.Label)}}{{end}}
 
-{{define "librarystate"}}{{template "badge" (dict "tone" .State.Tone "label" .State.Label)}}{{end}}
+{{define "librarystate"}}{{if and .RestoreLocked (eq .State "maintenance")}}{{template "badge" (dict "tone" "warn" "label" .StatusLabel)}}{{else}}{{template "badge" (dict "tone" .State.Tone "label" .State.Label)}}{{end}}{{end}}
 
 {{define "jobtable"}}
 <table class="table">

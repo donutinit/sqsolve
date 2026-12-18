@@ -163,6 +163,18 @@ func Doctor(ctx context.Context, a *App) []Check {
 			add("Secret "+filepath.Base(f), "ok", "present and protected", "")
 		}
 	}
+	// The key of the panel certificate, once sqsolve has written it: the
+	// rule its start applies (LoadPanelCert).
+	if f := panelKeyPath(c); present(f) {
+		switch err := secrets.CheckFile(f); {
+		case errors.Is(err, secrets.ErrPermissions):
+			add("Secret "+filepath.Base(f), "fail", err.Error(), "it must be 0600")
+		case err != nil:
+			add("Secret "+filepath.Base(f), "fail", err.Error(), "")
+		default:
+			add("Secret "+filepath.Base(f), "ok", "present and protected", "")
+		}
+	}
 	if err := a.PG.Ping(ctx); err != nil {
 		out = append(out, errCheck("PostgreSQL", "fail", "", err, "check the postgres container and the shared socket volume"))
 	} else {
@@ -237,6 +249,12 @@ func Doctor(ctx context.Context, a *App) []Check {
 		add("SQLite", "fail", err.Error(), "restore the most recent _system copy")
 	} else {
 		add("SQLite", "ok", "integrity OK", "")
+	}
+	// Read now, so sqsolve doctor sees it from its own process too.
+	if _, err := a.Svc.LoadSettings(ctx); err != nil {
+		add("Stored settings", "fail", err.Error(), "until they can be read, sqsolve applies safe values and saves no settings; the user guide says what to do (Troubleshooting, SQS-C035)")
+	} else {
+		add("Stored settings", "ok", "readable", "")
 	}
 	return out
 }

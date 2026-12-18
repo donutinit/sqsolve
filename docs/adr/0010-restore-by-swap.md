@@ -4,6 +4,7 @@
 acceptance (2026-10-26, `docs/acceptance/1.2.2.md`) showed that Resolve reconnects on its own
 after the swap and that a project left open saves its pending changes into the restored library,
 so the replace and revert pages ask to close the project in Resolve on every workstation first.
+Amended by ADR 0031 (Proposed): the swap leaves the library locked instead of reopening it.
 
 **Context.** Restoring over the active database (as Studio Server does, with a warning that
 everyone must leave Resolve) destroys the current state before knowing whether the restore

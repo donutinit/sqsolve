@@ -78,7 +78,7 @@ few hundred lines of its own JavaScript and no third-party assets.
 
 ## Status
 
-**1.2.6** ([changes](CHANGELOG.md)). Version 1.0 was tested against PostgreSQL 18 and DaVinci
+**1.3.0** ([changes](CHANGELOG.md)). Version 1.0 was tested against PostgreSQL 18 and DaVinci
 Resolve Studio 21.1.1 on Linux: creating libraries from Resolve, TLS, verified backups, restore as
 a copy and in place with Resolve open, and full recovery of the installation from the backups and
 the kit ([acceptance record](docs/acceptance/1.0.md), [proofs of concept](docs/poc)). Version
@@ -87,7 +87,10 @@ Resolve 21.1.1 on Linux: they work, and a project left open must be closed first
 ([acceptance record](docs/acceptance/1.2.2.md)). [Resolve Studio 21.2.2 on macOS and
 Linux](docs/acceptance/resolve-21.2.2.md) was tested with PostgreSQL 18.7 in a separate lab.
 Two workstations connected with different credentials, exchanged chat messages, observed bin
-locking and saved edits. Windows, the free edition and direct LAN collaboration remain untested.
+locking and saved edits. With 1.3.0 a library stays locked after a replace or revert until an
+administrator reopens it; the [1.3.0 acceptance](docs/acceptance/1.3.0.md) checked it with both
+workstations, together with the upgrade from 1.2.6 and the rollback. Windows, the free edition
+and direct LAN collaboration remain untested.
 
 **Save and close projects before maintenance**, even if existing sessions will stay open.
 For a copy, use **Restore as new** in sqsolve. Resolve's own Restore reported success despite

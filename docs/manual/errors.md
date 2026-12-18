@@ -60,6 +60,10 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-B074` | ... changed during the import; nothing was imported and the file is still in the import folder: import it again once it no longer changes |
 | `SQS-B090` | activity-based mode checks every 5, 10, 15, 30 or 60 minutes |
 | `SQS-B091` | unknown schedule mode |
+| `SQS-B092` | the backup could not be restored into the temporary database: pg_restore exited with code ...; its output is in the sqsolve log |
+| `SQS-B093` | the temporary database could not be created: ... |
+| `SQS-B094` | the preparation of the export was cancelled or stopped before it finished |
+| `SQS-B095` | the error of this preparation was stored by an earlier version of sqsolve and is not shown; prepare the export again |
 | `SQS-C001` | ...: ... |
 | `SQS-C010` | permissions too open on a secrets file |
 | `SQS-C011` | the master key is not valid base64: ... |
@@ -73,6 +77,9 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-C032` | retention periods must be between 1 and ... days |
 | `SQS-C033` | the hours without a backup before the warning must be between 1 and ... |
 | `SQS-C034` | the maximum upload must be between 1 and ... MB |
+| `SQS-C035` | the stored settings could not be read |
+| `SQS-C036` | the settings were not saved: the stored settings must be read first, so that the factory values never replace them: ... |
+| `SQS-C037` | an administrator's second factor is not removed while the stored settings cannot be read, since it counts as required until they can: ... |
 | `SQS-C040` | type the target Resolve version |
 | `SQS-C041` | unknown maintenance action |
 | `SQS-C050` | could not create ...: ... |
@@ -100,6 +107,7 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-C089` | the staged master key ... is missing while its database waits |
 | `SQS-C090` | a recovery of the installation is being applied (...): start the sqsolve service so it finishes, then run this again |
 | `SQS-C100` | could not read the master key (did you run sqsolve init?): ... |
+| `SQS-C101` | the certificate was saved but is not in use, because its key can be read by others: ...; |
 | `SQS-E001` | the library does not have the tables and columns the experimental export knows |
 | `SQS-E002` | experimental export is disabled; an administrator can enable it in Settings |
 | `SQS-E003` | does not exist in the library |
@@ -145,7 +153,7 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-L042` | the library is not in the trash |
 | `SQS-L044` | only libraries in the trash can be purged |
 | `SQS-L045` | there is no verified final backup; not purging |
-| `SQS-L046` | role ... still owns: ...; review them before purging |
+| `SQS-L046` | role ... still owns: ...; the purge does not drop them: review each one and drop it or give it another owner before purging |
 | `SQS-L047` | the purge stopped before it finished: ... |
 | `SQS-L050` | the database ... exists again on the server; restart sqsolve so the library becomes active, then delete it |
 | `SQS-L051` | the database in the trash (...) no longer exists on the server |
@@ -162,6 +170,7 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-L080` | the role ... was set NOLOGIN, but its revocation could not be recorded, so the next start would give it its login back; revoke it again: ... |
 | `SQS-L081` | the role ... is revoked and cannot open new connections, but its open sessions could not be closed, so a workstation that is still connected with it keeps working until it disconnects: ... |
 | `SQS-L082` | ... is in maintenance and does not accept new connections, but its open sessions could not all be closed (... closed); close the others from the Activity tab: ... |
+| `SQS-L083` | could not tell whether the database ... was moved to the trash as ... (...); it stays closed and reconciliation at the next start of sqsolve completes or undoes the move: ... |
 | `SQS-N001` | unknown channel kind |
 | `SQS-N002` | the destination responded ... |
 | `SQS-N010` | invalid sender: ... |
@@ -206,7 +215,7 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-R051` | cannot revert a library in state ... |
 | `SQS-R052` | a database ... already exists on the server; it was left untouched |
 | `SQS-R053` | the swap stopped halfway and the original database could not be put back under its name; it is kept as ... and Revert puts it back: ... |
-| `SQS-R054` | the databases were swapped but reopening the library failed: .... The restored data is in place; reconciliation at the next start, or turning maintenance on and off, applies the access again |
+| `SQS-R054` | the databases were swapped but locking the library after the swap failed: .... The restored data is in place and the library stays closed to its workstations; reconciliation at the next start of sqsolve completes the lock |
 | `SQS-R055` | ... has no verified backup of its own and one could not be taken now (...); it was kept |
 | `SQS-R056` | ... is not a previous state of ...; it was not dropped |
 | `SQS-R057` | the job journal could not be written, so nothing was locked: ... |
@@ -215,6 +224,11 @@ is listed with the text shown in the panel, the API, the console or the log.
 | `SQS-R060` | the database was restored, but the library could not be activated: .... ... |
 | `SQS-R061` | could not recreate the access of the library: ... |
 | `SQS-R062` | ... was left invalid by an interrupted DROP DATABASE and is never dropped automatically; it was kept, drop it by hand after checking Health |
+| `SQS-R063` | the roles of ... could not be set NOLOGIN, so nothing was swapped: ... |
+| `SQS-R064` | ... is locked after a restore (job ...): confirm that every workstation closed the projects of this library, or quit Resolve, before reopening it |
+| `SQS-R065` | ... is not locked after a restore (state ...); nothing was changed |
+| `SQS-R066` | ... changed while it was being reopened; it stays locked, look at it again |
+| `SQS-R067` | could not tell whether ... was renamed to ... (...); the library stays closed to its workstations and reconciliation at the next start of sqsolve completes or undoes the swap: ... |
 | `SQS-R090` | ... is named by an interrupted job that reconciliation at startup has not settled yet; it was kept |
 | `SQS-R091` | could not tell whether an interrupted job pending reconciliation names ..., so it was kept: ... |
 | `SQS-S001` | the volume has no sqsolve marker |

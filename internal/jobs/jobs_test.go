@@ -392,3 +392,87 @@ func TestUniqueReturnsTheRunningJob(t *testing.T) {
 	release.Do(func() { close(hold) })
 	waitState(t, m, first.ID, Succeeded)
 }
+
+// openConsole opens a second manager on the database file of the server's,
+// as `sqsolve restore --replace` does in the container: it never calls Start
+// and runs no jobs.
+func openConsole(t *testing.T, path string) *Manager {
+	t.Helper()
+	db, err := store.Open(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := events.NewBus()
+	return NewManager(db, events.NewRecorder(db, bus, log), bus, log, 2, 1)
+}
+
+// K-03: a console process sees the job the server is running, through the
+// heartbeat the server keeps on it, and stops seeing it once the heartbeat
+// goes stale (the server stopped or crashed).
+func TestConsoleSeesTheJobTheServerRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "j.db")
+	db, err := store.Open(context.Background(), path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	bus := events.NewBus()
+	server := NewManager(db, events.NewRecorder(db, bus, log), bus, log, 2, 1)
+	server.heartbeatEvery = 20 * time.Millisecond
+	hold, running := make(chan struct{}), make(chan struct{}, 2)
+	var release sync.Once
+	defer release.Do(func() { close(hold) })
+	spec := Spec{Type: "t.replace", Lock: LockWrite, Run: func(ctx context.Context, r *Run) error {
+		running <- struct{}{}
+		<-hold
+		return nil
+	}}
+	server.Register(spec)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	server.Start(ctx)
+	first, err := server.Enqueue(ctx, "t.replace", "L1", map[string]any{"backup_id": "B1", "terminate_sessions": false}, audit.System, Unique())
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-running:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the job never started")
+	}
+	console := openConsole(t, path)
+	console.Register(spec)
+	console.heartbeatStale = 200 * time.Millisecond
+	// Longer than the staleness: the heartbeat keeps the row fresh.
+	time.Sleep(400 * time.Millisecond)
+	same, err := console.Enqueue(ctx, "t.replace", "L1", map[string]any{"terminate_sessions": false, "backup_id": "B1"}, audit.CLI, Unique())
+	if err != nil || same.ID != first.ID || same.State != Running {
+		t.Fatalf("the console did not join the running job: %+v %v", same, err)
+	}
+	_, err = console.Enqueue(ctx, "t.replace", "L1", map[string]any{"backup_id": "B2", "terminate_sessions": false}, audit.CLI, Unique())
+	if !errors.Is(err, ErrConflict) || err.Error() != "SQS-J005 another job of this type is already queued or running for this library with different parameters; wait for it or cancel it (job "+first.ID+")" {
+		t.Fatalf("other parameters from the console: %v", err)
+	}
+	var n int
+	db.QueryRowContext(ctx, `SELECT count(*) FROM jobs`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("%d jobs queued, want 1", n)
+	}
+	// The server stops beating (it crashed with the row left running): once
+	// the heartbeat is stale the row no longer holds the identity.
+	server.stopBeating()
+	time.Sleep(300 * time.Millisecond)
+	next, err := console.Enqueue(ctx, "t.replace", "L1", map[string]any{"backup_id": "B1", "terminate_sessions": false}, audit.CLI, Unique())
+	if err != nil || next.ID == first.ID || next.State != Queued {
+		t.Fatalf("a stale running row still holds the identity: %+v %v", next, err)
+	}
+	release.Do(func() { close(hold) })
+	waitState(t, server, first.ID, Succeeded)
+}
+
+// stopBeating stops the heartbeat of the jobs this manager runs, as a crash
+// would.
+func (m *Manager) stopBeating() { m.noBeat.Store(true) }

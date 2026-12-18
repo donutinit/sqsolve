@@ -411,7 +411,7 @@ func (s *Service) reconcileJournal(ctx context.Context, j *jobs.Job, retried boo
 		// gives a library left restoring its state back.
 		return true, nil, true
 	}
-	return s.reconcileSwap(ctx, l, journal, note), names, true
+	return s.reconcileSwap(ctx, l, journal, j, note), names, true
 }
 
 // reportPending says, in a note and a warning event, that a job is not
@@ -459,7 +459,10 @@ func (s *Service) forgetGonePrev(ctx context.Context, l *Library, note func(stri
 // swap is settled. It never drops the live database nor the previous one. A
 // check or a rename that fails, or a state no rule covers, leaves everything
 // as it is for the next start.
-func (s *Service) reconcileSwap(ctx context.Context, l *Library, j swapJournal, note func(string, ...any)) (settled bool) {
+//
+// A swap found done, or completed here, leaves the library locked after the
+// restore (ADR 0031) under the interrupted job, as the job itself would have.
+func (s *Service) reconcileSwap(ctx context.Context, l *Library, j swapJournal, job *jobs.Job, note func(string, ...any)) (settled bool) {
 	exists := func(name string) (bool, error) {
 		if name == "" {
 			return false, nil
@@ -494,11 +497,15 @@ func (s *Service) reconcileSwap(ctx context.Context, l *Library, j swapJournal, 
 			note("%s: could not complete the swap: %v", l.Slug, err)
 			return false
 		}
-		s.finishSwap(ctx, l, j, before, note)
-		note("%s: completed the interrupted swap", l.Slug)
+		if !s.finishSwap(ctx, l, j, job, note) {
+			return false
+		}
+		note("%s: completed the interrupted swap; the library stays locked until an administrator reopens it", l.Slug)
 	case live && prev:
-		s.finishSwap(ctx, l, j, before, note)
-		note("%s: the swap was already done; reopened", l.Slug)
+		if !s.finishSwap(ctx, l, j, job, note) {
+			return false
+		}
+		note("%s: the swap was already done; the library stays locked until an administrator reopens it", l.Slug)
 	case !live && prev && !restored:
 		if err := s.PG.RenameDatabase(ctx, j.Prev, j.Live); err != nil {
 			note("%s: anomalous state; could not put the previous database %s back under its name: %v", l.Slug, j.Prev, err)
@@ -524,7 +531,11 @@ func (s *Service) reconcileSwap(ctx context.Context, l *Library, j swapJournal, 
 	return true
 }
 
-func (s *Service) finishSwap(ctx context.Context, l *Library, j swapJournal, before State, note func(string, ...any)) {
+// finishSwap locks the library after a swap that is done (ADR 0031) and
+// reports whether it could: a lock that is not complete leaves the job
+// pending, so step 4 does not reopen a library left restoring and the next
+// start tries again; the roles stay NOLOGIN meanwhile.
+func (s *Service) finishSwap(ctx context.Context, l *Library, j swapJournal, job *jobs.Job, note func(string, ...any)) bool {
 	fp := s.fingerprintOf(ctx, j.Live)
 	// The swap recorded the backup that covers the previous state in the
 	// catalog before renaming; older journals did not.
@@ -539,9 +550,11 @@ func (s *Service) finishSwap(ctx context.Context, l *Library, j swapJournal, bef
 			}
 		}
 	}
-	if err := s.reopenAfterSwap(ctx, l, j.Prev, preID, before, fp.Hash, fp.Tables); err != nil {
-		note("%s: the swap is complete, but reopening the library reported: %v", l.Slug, err)
+	if err := s.lockAfterSwap(ctx, l, j.Prev, preID, job, fp.Hash, fp.Tables); err != nil {
+		note("%s: the swap is complete, but locking the library after it reported: %v", l.Slug, err)
+		return false
 	}
+	return true
 }
 
 // reconcileRecreate handles a restore.recreate cut before its comparison.
@@ -669,7 +682,10 @@ func (s *Service) reconcileUntrash(ctx context.Context, l *Library, j untrashJou
 			note("%s: neither %s nor a database %s of the library is on the server; nothing was changed", l.Slug, j.TrashDB, j.DBName)
 			return false
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', trash_db_name = '', trashed_at = NULL, purge_after = NULL, updated_at = ? WHERE id = ? AND state = 'trashed'`,
+		// A library deleted while locked after a restore comes back locked
+		// (ADR 0031).
+		if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = CASE WHEN restore_lock_job <> '' THEN 'maintenance' ELSE 'active' END,
+			trash_db_name = '', trashed_at = NULL, purge_after = NULL, updated_at = ? WHERE id = ? AND state = 'trashed'`,
 			store.NowT(), l.ID); err != nil {
 			note("%s: the database %s is back under its name, but its recovery from the trash could not be recorded (%v); nothing else was changed", l.Slug, j.DBName, err)
 			return false

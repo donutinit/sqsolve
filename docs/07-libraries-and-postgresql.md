@@ -77,19 +77,21 @@ stateDiagram-v2
   awaiting_init --> init_expired: window expires
   init_expired --> awaiting_init: reopen window
   active --> maintenance: lock the library roles
-  maintenance --> active: unlock
+  maintenance --> active: unlock, or reopen after the restore (confirmed)
   active --> restoring: restore by swap
   maintenance --> restoring: restore by swap
-  restoring --> active: succeeded or reverted
-  restoring --> maintenance: succeeded or reverted (it was in maintenance)
+  restoring --> maintenance: swap done and locked (ADR 0031), or no swap and it was in maintenance
+  restoring --> active: no swap and it was active
   restoring --> missing: the swap stopped halfway (SQS-R053)
   active --> missing: the database is not on the server
   maintenance --> missing: the database is not on the server
-  missing --> active: recreate, revert, or the database is back
+  missing --> active: recreate, or the database is back
+  missing --> maintenance: revert; recreate or the database back while locked after a restore
   active --> trashed: delete (verified final backup)
   maintenance --> trashed: delete
   missing --> trashed: delete (catalog only)
   trashed --> active: untrash
+  trashed --> maintenance: untrash while locked after a restore
   trashed --> purged: trash retention expires
   purged --> [*]
 ```
@@ -100,17 +102,25 @@ stateDiagram-v2
 | `awaiting_init` | Only to initialize | No | Yes |
 | `init_expired` | No | No | Yes, with action |
 | `active` | Yes | Yes | Yes |
-| `maintenance` | No new ones: every library role is `NOLOGIN`; existing sessions may stay connected but Resolve saves can fail (ADR 0024, proposed ADR 0030). The database keeps accepting `sqsolve_admin` | Yes | Yes |
+| `maintenance` | No new ones: every library role is `NOLOGIN`; existing sessions may stay connected but Resolve saves can fail (ADR 0024, proposed ADR 0030). The database keeps accepting `sqsolve_admin`. Also the state of a library locked after a restore (below) | Yes | Yes |
 | `restoring` | No during the swap | Paused | Yes, with progress |
 | `missing` | No (no database under its name) | No | Yes, with actions |
 | `trashed` | No | No | In "Trash" |
 | `purged` | No | No | Only in the audit log |
 
-The creation job (`library.create`) makes a new library `awaiting_init` (E1) or `active` (E0) one
-step before it writes the library's `pg_hba.conf` lines and reloads PostgreSQL, so a workstation
-that connects in between is refused. While that job is queued or running, the library page says
-"Preparing the library" and shows no value to connect with (`09-web-ui.md` §4.1), and an API
-client connects only once the job has succeeded (`10-api.md` §2).
+A library reaches a state that takes connections (`awaiting_init`, `active`) only once its
+`pg_hba.conf` lines are in force: the creation job (`library.create`), restoring as new,
+"Recreate from the last backup", recovering it from the trash and reopening its initialization
+window first write the file with the library's lines, validate it, reload PostgreSQL and wait
+until PostgreSQL reports that it loaded the files again, and then record the new state. They do
+this after its roles and database are ready, so the lines never open a library that is not.
+While the creation job is queued or running the library stays `provisioning` and its page says
+"Preparing the library" (`09-web-ui.md` §4.1). When the rewrite fails the state is not recorded
+and the job rolls the library back. When the state cannot be recorded, the file is rewritten
+from the catalog at once, without those lines. A stop of sqsolve between the two leaves the lines
+of a `provisioning` library in force until the next start, whose reconciliation rolls the
+creation back and rewrites the file. The wait for the load lasts at most 5 s; past it the job
+goes on and the log has a warning.
 
 Each state promises an access and sqsolve applies it in one place (ADR 0024): `LOGIN` for the
 roles with an active credential in `active`, `awaiting_init`, `init_expired` and `missing`;
@@ -118,6 +128,18 @@ roles with an active credential in `active`, `awaiting_init`, `init_expired` and
 and `LOGIN` decide who gets in). Revoked credentials never get `LOGIN` back. Every lock that
 fails before its point of no return is undone with it, and reconciliation applies it to every
 library at each start, so a cut never leaves a library shown as Active but locked.
+
+**Locked after a restore** (ADR 0031, Proposed). A restore by replacing or a revert sets the
+library roles `NOLOGIN` before its renames and, once the swap is done, leaves the library in
+`maintenance` with a restore lock (`restore_lock_job`, `restore_lock_type`, `restore_lock_at`),
+shown as "Locked after restore", whatever its state was before. While the lock is on, every step
+that would make the library `active` (reconciliation, a recovery from the trash, a recreate, the
+compensation of a later swap) makes it `maintenance` instead, with its roles `NOLOGIN`. Backups,
+a later replace or revert, delete and export work as in maintenance. Turning maintenance off the
+usual way is refused (`SQS-R064`); only "Reopen after the restore", with the administrator's
+confirmation that every workstation closed the projects of the library or quit Resolve, clears
+the lock and makes the library `active` (docs 11 §7.2). A restore as a new library is not
+locked.
 
 Every job re-validates at run time what its request checked (state, existence of the
 databases, ownership of the identifier) and fails without touching anything if it no longer
@@ -139,7 +161,8 @@ implemented; both are roadmap directions (`20-roadmap.md`).
 ### E1. Initialization window (base)
 
 1. Create the role `<slug>` with `CREATEDB` and a random password.
-2. Add the role's `pg_hba.conf` lines and reload.
+2. Add the role's `pg_hba.conf` lines, reload and wait for PostgreSQL to load them (§4), then
+   open the window: the state becomes `awaiting_init`.
 3. Show the data for "Create" in Resolve (library name, server IP or name, user, password) and
    the state "awaiting initialization".
 4. Watch every 5 s: the database `<slug>` exists, its owner is `<slug>` and it has tables in
@@ -163,9 +186,9 @@ and reports them.
 
 `CREATE DATABASE <slug> OWNER <slug> TEMPLATE template0 ENCODING 'UTF8'`, `REVOKE ALL ... FROM
 PUBLIC`, `GRANT CONNECT, TEMP ... TO <slug>`, and "Connect" from Resolve. The library becomes
-`active` at once. Resolve 21.1.1 marks such a database as incompatible and does not use it
-(PoC-01 step 2), so the panel says the option does not work with Resolve 21.1 and is for
-testing only.
+`active` as soon as its `pg_hba.conf` lines are in force (§4). Resolve 21.1.1 marks such a
+database as incompatible and does not use it (PoC-01 step 2), so the panel says the option does
+not work with Resolve 21.1 and is for testing only.
 
 ### E2 and adoption
 
@@ -251,8 +274,9 @@ the mark so that a statistics reset is never read as "no changes".
 | Action | SQL |
 |---|---|
 | Maintenance on (ADR 0024) | `ALTER ROLE <role> NOLOGIN` for the owner and every active member, `ALTER DATABASE <slug> ALLOW_CONNECTIONS true` and, if requested, terminate the sessions of the library roles only, revoked members included (their roles are already `NOLOGIN`); a session that cannot be listed or closed leaves the library in maintenance and is reported (`SQS-L082`) |
-| Maintenance off | `ALTER ROLE <role> LOGIN` for the roles with an active credential (revoked ones stay `NOLOGIN`; a person added during maintenance was created `NOLOGIN` and gets `LOGIN` here). Either way, a state that cannot be written fails the change, recorded failed with no event, and the roles get back the access of the state the library keeps |
-| Temporary lock before a rename (delete, restore by swap, revert) | `ALTER DATABASE <slug> ALLOW_CONNECTIONS false` and terminate sessions; undone if anything fails before the rename |
+| Maintenance off | `ALTER ROLE <role> LOGIN` for the roles with an active credential (revoked ones stay `NOLOGIN`; a person added during maintenance was created `NOLOGIN` and gets `LOGIN` here). Either way, a state that cannot be written fails the change, recorded failed with no event, and the roles get back the access of the state the library keeps. Refused with `SQS-R064` for a library locked after a restore |
+| Reopen after a restore (ADR 0031) | Only with `projects_closed`: the same `LOGIN` as maintenance off, then the catalog clears the restore lock and records `active` only if the lock is still the confirmed one (`SQS-R066` otherwise, and the roles go back to `NOLOGIN`) |
+| Temporary lock before a rename (delete, restore by swap, revert) | `ALTER DATABASE <slug> ALLOW_CONNECTIONS false` and terminate sessions; undone if anything fails before the rename. A restore by swap and a revert first set every library role `NOLOGIN` (`SQS-R063` if they cannot), and the roles stay `NOLOGIN` after the swap (locked after the restore) |
 | Connection limit | `ALTER ROLE <role> CONNECTION LIMIT n` on the owner and on every member role; the database stays at `CONNECTION LIMIT -1` |
 | Optimize | `vacuumdb --analyze --skip-locked` on every library in `active` or `maintenance` (the weekly `system.vacuum` job, or Settings, Maintenance, on demand); sqsolve does not reindex |
 
@@ -369,12 +393,16 @@ reports size 0 instead of failing the whole list. `Database(name)`, which decide
 library, reads that one row and treats an invalid database as missing; an error is never taken as
 "does not exist": reconciliation leaves a library as it is when the check fails. Who drops invalid
 databases: at every start, reconciliation drops the invalid auxiliary ones (`sqsolve_verify_*`,
-`sqsolve_export_*`, `*__restore_*`) like any other leftover of those kinds; any other invalid
-database (a library, `__prev`, `__trash` or one created by hand) is never dropped automatically
-and an administrator drops it with `DROP DATABASE` as the superuser after checking Health; the
-purge of expired items keeps such a `__prev` with `SQS-R062` instead of counting it as dropped
-(docs 11 §7.4). A name held by an invalid database is still taken: creating a library or
-restoring as new with that identifier fails with `SQS-L005`.
+`sqsolve_export_*`, `*__restore_*`) like any other leftover of those kinds, and the purge of a
+library in the trash drops the trash database it names even when an interrupted `DROP DATABASE`
+left it invalid (it is the database that purge drops, and the verified final backup it checks
+first covers it, docs 11 §7.8). Any other invalid database (a library, a `__prev`, a `__trash`
+that no library names or one created by hand) is never dropped automatically and an
+administrator drops it with `DROP DATABASE` as the superuser after checking Health
+(`runbooks/blocked-purge.md`); the purge of expired items keeps such a `__prev` with `SQS-R062`
+instead of counting it as dropped (docs 11 §7.4), and it does not queue the purge of a library
+whose role owns one (docs 11 §7.8). A name held by an invalid database is still taken: creating a
+library or restoring as new with that identifier fails with `SQS-L005`.
 
 Generated `pg_hba.conf` (order matters, first match wins; fields are separated by tabs):
 
@@ -440,13 +468,13 @@ erDiagram
 | `recovery_codes` | `user_id`, `code_hash`, `used_at` |
 | `sessions` | `id_hash` (SHA-256 of the token), `user_id`, `created_at`, `expires_at`, `last_seen_at`, `reauth_at`, `mfa_pending`, `ip`, `user_agent` |
 | `api_tokens` | `id`, `user_id`, `name`, `token_hash` unique, `scopes` (JSON), `created_at`, `expires_at`, `last_used_at`, `revoked_at` |
-| `libraries` | `id`, `slug` (unique among libraries that are not purged), `display_name`, `state`, `db_name`, `owner_role`, `creation_strategy` (`resolve`, `precreate`, `restore`), `init_window_expires_at`, `init_table_count`, `resolve_version`, `schema_fingerprint`, `schema_table_count`, `fingerprint_checked_at`, `connection_limit`, `notes`, `trash_db_name`, `prev_db_name`, `prev_expires_at`, `prev_backup_id`, `created_at`, `updated_at`, `trashed_at`, `purge_after`, `purged_at` |
+| `libraries` | `id`, `slug` (unique among libraries that are not purged), `display_name`, `state`, `db_name`, `owner_role`, `creation_strategy` (`resolve`, `precreate`, `restore`), `init_window_expires_at`, `init_table_count`, `resolve_version`, `schema_fingerprint`, `schema_table_count`, `fingerprint_checked_at`, `connection_limit`, `notes`, `trash_db_name`, `prev_db_name`, `prev_expires_at`, `prev_backup_id`, `created_at`, `updated_at`, `trashed_at`, `purge_after`, `purged_at`, `restore_lock_job`, `restore_lock_type`, `restore_lock_at` (the job that left the library locked after a restore, its type and when; empty when not locked, migration 0009, ADR 0031) |
 | `library_credentials` | `id`, `library_id`, `kind` (`owner`, `member`), `pg_role`, `person_label`, `password_enc`, `created_at`, `rotated_at`, `revoked_at` |
 | `network_rules` | `id`, `library_id`, `cidr`, `description`, `created_at` |
 | `backup_policies` | `library_id`, `enabled`, `mode` (`cron`, `activity`), `schedule_cron`, `check_minutes`, `timezone`, `keep_last`, `keep_daily`, `keep_weekly`, `keep_monthly`, `min_verified`, `last_check_at`, `last_check_same`, `updated_at` |
 | `backups` | `id`, `library_id`, `job_id`, `kind` (`manual`, `scheduled`, `pre_restore`, `pre_delete`, `pre_upgrade`, `imported`), `status` (`running`, `ok`, `failed`, `interrupted`, `deleted`), `verify_level`, `verify_status` (`none`, `l1_ok`, `l2_ok`, `partial`, `failed`), `verified_at`, `verify_detail`, `file_path`, `size_bytes`, `sha256`, `pg_server_version`, `pg_dump_version`, `archive_version`, `compression`, `schema_fingerprint`, `table_count`, `counts_exact`, `resolve_version`, `pinned`, `source_db`, `activity_mark`, `started_at`, `finished_at`, `error`, `expired_reason`, `deleted_at` |
 | `export_workspaces` | `id`, `backup_id`, `db_name` (`sqsolve_export_<id8>`), `job_id`, `state` (`preparing`, `ready`, `failed`, `closed`), `error`, `created_at`, `expires_at` |
-| `jobs` | `id`, `type`, `library_id`, `params` (JSON), `state` (`queued`, `running`, `succeeded`, `failed`, `cancelled`, `interrupted`), `priority`, `scheduled_for`, `created_at`, `started_at`, `finished_at`, `progress` (0 to 100), `current_step`, `error_code`, `error_detail`, `created_by_type`, `created_by_id`, `created_by_name`, `schedule_id`, `attempt`, `result` (JSON), `reconcile_pending`, `audit` (the audit entry of the action that queued it, JSON) |
+| `jobs` | `id`, `type`, `library_id`, `params` (JSON), `state` (`queued`, `running`, `succeeded`, `failed`, `cancelled`, `interrupted`), `priority`, `scheduled_for`, `created_at`, `started_at`, `finished_at`, `progress` (0 to 100), `current_step`, `error_code`, `error_detail`, `created_by_type`, `created_by_id`, `created_by_name`, `schedule_id`, `attempt`, `result` (JSON), `reconcile_pending`, `audit` (the audit entry of the action that queued it, JSON), `heartbeat_at` (written by the server when it starts the job and every 10 s while it runs it; empty for jobs that have not started, migration 0008, ADR 0032) |
 | `job_steps` | `job_id`, `seq`, `name`, `state`, `started_at`, `finished_at`, `data` (JSON: journal for recovery, for example names before and after the rename) |
 | `job_logs` | `job_id`, `seq`, `ts`, `level`, `message` (no secrets) |
 | `schedules` | `id`, `kind` (`backup`, `verify` or a `system.*` job), `target_id`, `cron`, `timezone`, `enabled`, `misfire_window_minutes`, `next_run_at`, `last_run_at`, `last_job_id`, `created_at`; unique `(kind, target_id)` |

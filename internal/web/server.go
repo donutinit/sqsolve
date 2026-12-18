@@ -207,9 +207,13 @@ const totpEnrollPath = "/account/totp"
 var enrollmentPaths = map[string]bool{totpEnrollPath: true, "/account/totp/start": true, "/account/totp/enable": true, "/logout": true}
 
 // mustEnroll reports whether p is an administrator who has to enable the
-// second factor before using the panel.
+// second factor before using the panel; while the stored settings cannot be
+// read, every administrator without one does.
 func (s *Server) mustEnroll(ctx context.Context, p *auth.Principal) bool {
-	return auth.MustEnrollTOTP(p, func() bool { return s.A.Svc.Settings(ctx).TOTPRequiredAdmins })
+	return auth.MustEnrollTOTP(p, func() bool {
+		required, _ := s.A.Svc.AdminSecondFactorRequired(ctx)
+		return required
+	})
 }
 
 // page wraps a handler that needs a logged-in user with the action. An

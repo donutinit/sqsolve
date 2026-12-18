@@ -306,6 +306,15 @@ func IsCode(err error, code string) bool {
 	return errors.As(err, &pe) && pe.Code == code
 }
 
+// IsServerError reports whether err is PostgreSQL's answer to a statement (a
+// *pgconn.PgError): the server refused it, so it did not take effect. Any
+// other error of a statement that was sent (a connection that broke, a
+// timeout) may come after the server applied it.
+func IsServerError(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe)
+}
+
 // connHidden stands in for the driver's text of a failed connection.
 const connHidden = "the connection to PostgreSQL failed (the cause is in the sqsolve log)"
 

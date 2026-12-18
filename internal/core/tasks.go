@@ -57,23 +57,24 @@ const (
 // idempotent, non-destructive types (docs 11 §11); Reconcile marks the types
 // whose interrupted jobs reconciliation settles from their journal (docs 11
 // §8); Action is the permission (an action of internal/auth) that starts the
-// operation, also needed to cancel or retry its job. System jobs are for
-// administrators.
+// operation, also needed to cancel or retry its job; Cancelled gives up what
+// the request prepared when its job is cancelled while queued (a queued job
+// of any type can be cancelled). System jobs are for administrators.
 func (s *Service) Register() {
 	j := s.Jobs
 	if s.Audit != nil {
 		j.SetAudit(s.Audit)
 	}
 	const admin = "settings.edit"
-	j.Register(jobs.Spec{Type: JobLibraryCreate, Title: "Create library", Priority: 90, Lock: jobs.LockWrite, Action: "library.create", Run: s.runLibraryCreate})
+	j.Register(jobs.Spec{Type: JobLibraryCreate, Title: "Create library", Priority: 90, Lock: jobs.LockWrite, Action: "library.create", Run: s.runLibraryCreate, Cancelled: s.creationCancelled})
 	j.Register(jobs.Spec{Type: JobLibraryDelete, Title: "Move to trash", Priority: 90, Lock: jobs.LockWrite, Heavy: true, Reconcile: true, Action: "library.delete", Run: s.runTrash})
 	j.Register(jobs.Spec{Type: JobLibraryUntrash, Title: "Restore from trash", Priority: 90, Lock: jobs.LockWrite, Reconcile: true, Action: "library.delete", Run: s.runUntrash})
 	j.Register(jobs.Spec{Type: JobLibraryPurge, Title: "Purge library", Priority: 40, Lock: jobs.LockWrite, Reconcile: true, Action: "library.delete", Run: s.runPurge})
 	j.Register(jobs.Spec{Type: JobBackupCreate, Title: "Back up", Priority: 50, Lock: jobs.LockRead, Heavy: true, Cancellable: true, Retryable: true, Action: "backup.create", Run: s.runBackupCreate})
 	j.Register(jobs.Spec{Type: JobBackupVerify, Title: "Verify backup", Priority: 30, Lock: jobs.LockRead, Heavy: true, Cancellable: true, Retryable: true, Action: "backup.verify", Run: s.runVerify})
-	j.Register(jobs.Spec{Type: JobBackupExport, Title: "Prepare export from backup", Priority: 40, Lock: jobs.LockRead, Heavy: true, Cancellable: true, Retryable: true, Action: "library.export", Run: s.runBackupExport})
+	j.Register(jobs.Spec{Type: JobBackupExport, Title: "Prepare export from backup", Priority: 40, Lock: jobs.LockRead, Heavy: true, Cancellable: true, Retryable: true, Action: "library.export", Run: s.runBackupExport, Cancelled: s.exportCancelled})
 	j.Register(jobs.Spec{Type: JobBackupImport, Title: "Import backup", Priority: 60, Lock: jobs.LockRead, Heavy: true, Cancellable: true, Retryable: true, Action: "backup.import", Run: s.runImport})
-	j.Register(jobs.Spec{Type: JobRestoreNew, Title: "Restore as a new library", Priority: 100, Lock: jobs.LockWrite, Heavy: true, Cancellable: true, Action: "restore.new", Run: s.runRestoreNew})
+	j.Register(jobs.Spec{Type: JobRestoreNew, Title: "Restore as a new library", Priority: 100, Lock: jobs.LockWrite, Heavy: true, Cancellable: true, Action: "restore.new", Run: s.runRestoreNew, Cancelled: s.creationCancelled})
 	j.Register(jobs.Spec{Type: JobRestoreReplace, Title: "Restore by replacing", Priority: 100, Lock: jobs.LockWrite, Heavy: true, Reconcile: true, Action: "restore.replace", Run: s.runRestoreReplace})
 	j.Register(jobs.Spec{Type: JobRestoreRevert, Title: "Revert restore", Priority: 100, Lock: jobs.LockWrite, Heavy: true, Reconcile: true, Action: "restore.revert", Run: s.runRevert})
 	j.Register(jobs.Spec{Type: JobRestoreRecreate, Title: "Recreate from backup", Priority: 100, Lock: jobs.LockWrite, Heavy: true, Reconcile: true, Action: "restore.replace", Run: s.runRecreate})

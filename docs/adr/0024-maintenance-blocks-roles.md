@@ -1,6 +1,7 @@
 # ADR 0024. Maintenance blocks the library roles, not the database
 
-**Status:** Accepted (2026-10-20).
+**Status:** Accepted (2026-10-20). Amended by ADR 0031 (Proposed): a swap leaves the library in
+maintenance, locked until an administrator reopens it.
 
 **Context.** Maintenance mode was `ALTER DATABASE <slug> ALLOW_CONNECTIONS false`. That flag
 blocks every role, `sqsolve_admin` included, so a library in maintenance could not be backed up,

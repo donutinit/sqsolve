@@ -1,7 +1,7 @@
 {{define "content"}}
 <section class="card narrow">
   <h1>Enable second factor</h1>
-  {{if .Data.Required}}<div class="flash warn" role="status">The second factor is required for administrators on this installation. Enable it to continue using the panel.</div>{{end}}
+  {{if .Data.Required}}<div class="flash warn" role="status">{{if .Data.Unreadable}}The stored settings cannot be read, so the second factor is required for administrators until they can.{{else}}The second factor is required for administrators on this installation.{{end}} Enable it to continue using the panel.</div>{{end}}
   <ol class="steps">
     <li>In your authenticator app add a new account with this key (or paste the otpauth link if your app accepts it):
       {{template "copy" (dict "label" "Key" "value" .Data.Grouped "id" "t-secret")}}

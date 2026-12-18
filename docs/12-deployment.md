@@ -174,15 +174,17 @@ TrueNAS, a dataset created with the SMB preset, or one whose permissions were ed
 carries inherited NFSv4 entries (for example `group:builtin_users` with full access) on every
 new file, and `chmod` leaves them in place. On every run `sqsolve-init` checks the mode that the
 secret folders, the secret files it writes (the master key, the `sqsolve_admin` password and the
-PostgreSQL superuser password) and the PostgreSQL TLS key have after setting it, and stops with
+PostgreSQL superuser password), the PostgreSQL TLS key and, once `sqsolve` has written it, the
+panel TLS key (`app/tls/panel.key`, 0600) have after setting it, and stops with
 `SQS-C085 ... it stays 0700; an ACL on the volume probably grants more`. A secret file written in
 that same run is checked like one that was already there: the run stops, PostgreSQL and
 `sqsolve`, which wait for `sqsolve-init`, are not started, the file stays in place, and the next
 run checks it again and generates no other. `instance_id` (0600) is checked the same way and is
 the first file written on a new application volume, so on a new installation the message can
 name it, before any secret is generated. `sqsolve` applies its own check at every start: a
-secret file with a wider mode is refused with `SQS-C010 permissions too open on a secrets
-file: ... has mode 700`.
+secret file with a wider mode, the panel TLS key included, is refused with `SQS-C010 permissions
+too open on a secrets file: ... has mode 700`, and it reads the mode of the panel key back each
+time it writes one (a new or renewed self-signed certificate, or one uploaded in Settings).
 
 To fix it on TrueNAS, for each of the three datasets: Datasets, the dataset, Permissions, Edit,
 "Strip ACL", with "Apply permissions recursively", then start or update the app again:

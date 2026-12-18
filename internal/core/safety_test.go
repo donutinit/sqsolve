@@ -377,8 +377,13 @@ func TestMaintenanceBlocksRolesNotDatabase(t *testing.T) {
 		t.Fatal("a member added during maintenance can connect")
 	}
 
-	// Leaving maintenance reopens active credentials only.
-	if _, err := e.svc.SetMaintenance(ctx, admin, l.ID, false, false); err != nil {
+	// The replacement and the revert locked it (ADR 0031): leaving
+	// maintenance needs the confirmation that every workstation closed its
+	// projects, and reopens active credentials only.
+	if _, err := e.svc.SetMaintenance(ctx, admin, l.ID, false, false); err == nil || !strings.HasPrefix(err.Error(), "SQS-R064 ") {
+		t.Fatalf("maintenance off on a library locked after a restore: %v", err)
+	}
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.reach(l.OwnerRole, pass, l.DBName); err != nil {
@@ -584,12 +589,21 @@ func TestMemberDefaultRoleAfterSwapAndRecreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(j, jobs.Succeeded)
+	// Locked after the swap (ADR 0031) until reopened.
+	reopen := func() {
+		t.Helper()
+		if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopen()
 	who("after replace")
 	j, err = e.svc.Revert(ctx, admin, l.ID, l.Slug)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.wait(j, jobs.Succeeded)
+	reopen()
 	who("after revert")
 	// The database is lost but the roles survive.
 	e.lose(e.lib(l.ID), false)
@@ -1252,8 +1266,12 @@ func TestReconcileAfterStuckSwap(t *testing.T) {
 	}
 	e.wait(rj, jobs.Succeeded)
 	got = e.lib(l.ID)
-	if got.State != core.StateActive || got.PrevDB != "" {
-		t.Fatalf("after revert: state %s prev %q", got.State, got.PrevDB)
+	// A revert of a missing library locks it too (ADR 0031).
+	if got.State != core.StateMaintenance || got.RestoreLockJob != rj.ID || got.PrevDB != "" {
+		t.Fatalf("after revert: state %s prev %q lock %q", got.State, got.PrevDB, got.RestoreLockJob)
+	}
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+		t.Fatal(err)
 	}
 	if n := e.count(l.OwnerRole, pass, l.DBName, "SM_Project"); n != 50 {
 		t.Fatalf("original not back: %d rows", n)
@@ -1529,6 +1547,10 @@ func TestLockNeedsItsJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(rj, jobs.Succeeded)
+	// Reopened after the replacement locked it (ADR 0031).
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	before := e.lib(l.ID)
 	if _, err := e.svc.DB.ExecContext(ctx, `CREATE TRIGGER refuse_lock_journal BEFORE UPDATE ON job_steps WHEN NEW.data LIKE '%"phase":"lock"%'
 		BEGIN SELECT RAISE(ABORT, 'journal refused'); END`); err != nil {
@@ -1997,7 +2019,7 @@ func TestPurgeRecoveryPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	j, _ = e.svc.Purge(ctx, admin, b.ID, b.Slug)
-	got = e.failsWith(j, "SQS-L046", "SQS-L046 role "+b.OwnerRole+" still owns: pr_owned_extra; review them before purging")
+	got = e.failsWith(j, "SQS-L046", stillOwns(b.OwnerRole, "pr_owned_extra"))
 	if exists, _ := e.svc.PG.RoleExists(ctx, b.OwnerRole); e.db("pr_owned_extra") == nil || !exists || e.lib(b.ID).State != core.StateTrashed {
 		t.Fatal("the purge went on past SQS-L046")
 	}

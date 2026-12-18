@@ -49,7 +49,7 @@ with verified backups, without depending on anyone else.
 
 ### Optional modules not implemented
 
-sqsolve 1.2.6 has none of these; they are product directions in `20-roadmap.md`:
+sqsolve 1.3.0 has none of these; they are product directions in `20-roadmap.md`:
 
 - `.resolvedbkey` keys (experimental, depends on PoC-05, which has not been run).
 - Encrypted off-site copies with restic.
@@ -58,11 +58,11 @@ sqsolve 1.2.6 has none of these; they are product directions in `20-roadmap.md`:
 
 ## 5. Use cases
 
-Status in 1.2.6. "Available" means the panel, the API or the console does it. Resolve behavior is
+Status in 1.3.0. "Available" means the panel, the API or the console does it. Resolve behavior is
 validated only as recorded in `acceptance/1.0.md`, `acceptance/1.2.2.md`,
 `acceptance/resolve-21.2.2.md` and `poc/`.
 
-| ID | Case | Actor | Status (1.2.6) |
+| ID | Case | Actor | Status (1.3.0) |
 |---|---|---|---|
 | CU-01 | Install sqsolve with a Compose file and complete the setup wizard | Administrator | Available |
 | CU-02 | Log in and out of the panel, with optional second factor | Administrator, operator | Available |
@@ -78,7 +78,7 @@ validated only as recorded in `acceptance/1.0.md`, `acceptance/1.2.2.md`,
 | CU-12 | Schedule backups and retention per library | Administrator | Available |
 | CU-13 | Browse the backup catalog and its verification | Everyone | Available |
 | CU-14 | Restore a backup as a new library | Administrator, operator | Available |
-| CU-15 | Restore a backup replacing the library, with revert | Administrator | Available; the project must be closed in Resolve first (`19-risks.md` T-05) |
+| CU-15 | Restore a backup replacing the library, with revert | Administrator | Available; the project must be closed in Resolve first, and the library stays locked until an administrator reopens it (ADR 0031, `19-risks.md` T-05) |
 | CU-16 | Download a backup to restore it in Resolve | Administrator, operator | Available; Studio 21.2.2 reported success despite ownership errors (PoC-04) |
 | CU-17 | Import an external backup (from Resolve or another server) | Administrator | Available; a Mac backup from Studio 21.2.2 passed L2 and opened on Linux (PoC-04) |
 | CU-18 | See queued, running, succeeded and failed jobs, with their log | Everyone | Available |

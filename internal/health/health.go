@@ -492,6 +492,11 @@ func (m *Monitor) Snapshot(ctx context.Context) Status {
 		// reader of the dashboard and of GET /api/v1/system/status.
 		st.Attention = append(st.Attention, Attention{events.Error, "The last change of the PostgreSQL access rules (pg_hba.conf) did not take effect", "/health"})
 	}
+	settings, serr := m.Svc.LoadSettings(ctx)
+	if serr != nil && ctx.Err() == nil {
+		// As above, the error is on the Health page ("Stored settings").
+		st.Attention = append(st.Attention, Attention{events.Error, "The stored settings cannot be read: a second factor is required of administrators and nothing in Settings can be saved", "/health"})
+	}
 	if st.PostgresUp {
 		if sev, msg := CompareVersions(st.Postgres.VersionNum, m.PGDumpVersion(ctx)); sev != "" {
 			st.Attention = append(st.Attention, Attention{sev, msg, "/health"})
@@ -517,12 +522,15 @@ func (m *Monitor) Snapshot(ctx context.Context) Status {
 		st.Attention = append(st.Attention, Attention{events.Error, fmt.Sprintf("%d jobs failed in the last 24 hours", st.Failed24h), "/jobs?state=failed"})
 	}
 	libs, _ := m.Svc.Libraries(ctx, core.ListOptions{})
-	stale := time.Duration(m.Svc.Settings(ctx).StaleHours) * time.Hour
+	stale := time.Duration(settings.StaleHours) * time.Hour
 	for _, l := range libs {
 		st.Libraries++
 		switch l.State {
 		case core.StateActive, core.StateMaintenance:
 			st.Active++
+			if l.State == core.StateMaintenance && l.RestoreLocked() {
+				st.Attention = append(st.Attention, Attention{events.Warning, l.DisplayName + " is locked after a restore: reopen it once every workstation closed its projects", "/libraries/" + l.ID + "?tab=danger"})
+			}
 			if time.Since(l.CreatedAt) > stale {
 				if b, _ := m.Svc.LatestVerified(ctx, l.ID); b == nil || time.Since(b.StartedAt) > stale {
 					st.Attention = append(st.Attention, Attention{events.Warning, fmt.Sprintf("%s has no recent verified backup", l.DisplayName), "/libraries/" + l.ID + "?tab=backups"})

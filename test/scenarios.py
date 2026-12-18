@@ -317,6 +317,18 @@ def s_backup_under_load(lp, user, pw):
     check("verification leaves no temporary databases", leftovers == "", leftovers)
     return bid
 
+def reopen(lp, user, after):
+    st, b, _ = page(lp)
+    check(f"the library page shows the lock after the {after}", "Locked after a restore (job" in b, flash(b))
+    st, loc, b = post(lp + "/maintenance", {"csrf": TOK["v"], "on": "0"})
+    st, b, _ = page(loc)
+    k, msg = flash(b)
+    check(f"reopening after the {after} without the confirmation is refused", k == "error" and "SQS-R064" in msg, f"{k} {msg}")
+    st, loc, b = post(lp + "/maintenance", {"csrf": TOK["v"], "on": "0", "projects_closed": "on"})
+    st, b, _ = page(loc)
+    k, msg = flash(b)
+    check(f"reopening after the {after} with the confirmation", k != "error" and "Connections reopened." in msg, f"{k} {msg}")
+
 def s_restore_replace(lp, user, pw, bid):
     psql(user, pw, user, 'INSERT INTO "SM_Project"(name) VALUES (\'after the backup\')')
     sess = idle_session(user, pw, user)
@@ -329,6 +341,11 @@ def s_restore_replace(lp, user, pw, bid):
     state, jb = wait_job(job_id(loc), 400)
     check("replace with a workstation connected (closing sessions)", state == "succeeded", re.sub(r"<[^>]+>", " ", jb)[-800:])
     sess.poll()
+    # T-05, ADR 0031: locked after the replacement until reopened with the
+    # confirmation that every workstation closed its projects.
+    rc, out = psql(user, pw, user, "SELECT 1")
+    check("a workstation cannot log in after the replacement", rc != 0 and "not permitted to log in" in out, out)
+    reopen(lp, user, "replace")
     rc, out = psql(user, pw, user, "SELECT count(*) FROM \"SM_Project\" WHERE name = 'after the backup'")
     check("the library is as it was in the backup", rc == 0 and out == "0", out)
     rc, out = psql(user, pw, user, 'SELECT count(*) FROM "SmAux119"')
@@ -345,6 +362,11 @@ def s_restore_replace(lp, user, pw, bid):
     st, loc, b = post(lp + "/revert", {"csrf": TOK["v"], "confirm": user})
     state, jb = wait_job(job_id(loc), 400)
     check("revert the last replace", state == "succeeded", re.sub(r"<[^>]+>", " ", jb)[-600:])
+    rc, out = psql(user, pw, user, "SELECT 1")
+    check("a workstation cannot log in after the revert", rc != 0 and "not permitted to log in" in out, out)
+    reopen(lp, user, "revert")
+    rc, out = psql(user, pw, user, "SELECT 1")
+    check("a workstation logs in after the library is reopened", rc == 0, out)
     try:
         sess.stdin.close(); sess.wait(5)
     except Exception:

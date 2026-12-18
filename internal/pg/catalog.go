@@ -525,18 +525,42 @@ func (c *Client) DropDatabase(ctx context.Context, name string) error {
 
 // ReloadConf asks the server to reread its configuration files.
 func (c *Client) ReloadConf(ctx context.Context) error {
+	_, err := c.ReloadConfAt(ctx)
+	return err
+}
+
+// ReloadConfAt is ReloadConf, and returns the server's time just before the
+// request. pg_reload_conf only signals the postmaster, which rereads the
+// files, pg_hba.conf included, a moment later: ConfLoadedSince tells when.
+func (c *Client) ReloadConfAt(ctx context.Context) (time.Time, error) {
 	p, err := c.Pool()
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	var ok bool
-	if err := p.QueryRow(ctx, `SELECT pg_reload_conf()`).Scan(&ok); err != nil {
-		return err
+	var at time.Time
+	if err := p.QueryRow(ctx, `SELECT pg_reload_conf(), statement_timestamp()`).Scan(&ok, &at); err != nil {
+		return time.Time{}, err
 	}
 	if !ok {
-		return errors.New("SQS-P030 pg_reload_conf returned false")
+		return time.Time{}, errors.New("SQS-P030 pg_reload_conf returned false")
 	}
-	return nil
+	return at, nil
+}
+
+// ConfLoadedSince reports whether the postmaster has reread its
+// configuration files, pg_hba.conf included, after at. Only a new session
+// tells: it starts with the postmaster's load time (pg_conf_load_time), while
+// an older one keeps the time it reread them itself.
+func (c *Client) ConfLoadedSince(ctx context.Context, at time.Time) (bool, error) {
+	conn, err := c.ConnectDB(ctx, "postgres")
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close(context.WithoutCancel(ctx))
+	var loaded bool
+	err = conn.QueryRow(ctx, `SELECT pg_catalog.pg_conf_load_time() > $1`, at).Scan(&loaded)
+	return loaded, err
 }
 
 // HBAErrors validates the pg_hba.conf currently on disk.

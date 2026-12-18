@@ -52,7 +52,7 @@ func (s *Service) Credentials(ctx context.Context, libraryID string) ([]*Credent
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, library_id, kind, pg_role, person_label, password_enc, created_at, rotated_at, revoked_at
 		FROM library_credentials WHERE library_id = ? ORDER BY kind DESC, created_at`, libraryID)
 	if err != nil {
-		return nil, err
+		return nil, store.ReadError(err)
 	}
 	defer rows.Close()
 	var out []*Credential
@@ -61,13 +61,13 @@ func (s *Service) Credentials(ctx context.Context, libraryID string) ([]*Credent
 		var created string
 		var rotated, revoked sql.NullString
 		if err := rows.Scan(&c.ID, &c.LibraryID, &c.Kind, &c.PGRole, &c.PersonLabel, &c.passwordEnc, &created, &rotated, &revoked); err != nil {
-			return nil, err
+			return nil, store.ReadError(err)
 		}
 		c.CreatedAt = store.ParseT(created)
 		c.RotatedAt, c.RevokedAt = store.NullT(rotated), store.NullT(revoked)
 		out = append(out, &c)
 	}
-	return out, rows.Err()
+	return out, store.ReadError(rows.Err())
 }
 
 func (s *Service) activeRoles(ctx context.Context, libraryID string) ([]string, error) {
@@ -99,6 +99,13 @@ func (s *Service) sessionRoles(ctx context.Context, libraryID string) ([]string,
 	return roles, nil
 }
 
+// ErrCredentialNotFound is returned for a credential that the library does
+// not have.
+var ErrCredentialNotFound = errors.New("SQS-L030 credential not found")
+
+// credential returns a credential of a library, its owner credential when
+// credID is empty. A library that does not exist is ErrLibraryNotFound, not
+// a library without that credential.
 func (s *Service) credential(ctx context.Context, libraryID, credID string) (*Credential, error) {
 	creds, err := s.Credentials(ctx, libraryID)
 	if err != nil {
@@ -109,7 +116,10 @@ func (s *Service) credential(ctx context.Context, libraryID, credID string) (*Cr
 			return c, nil
 		}
 	}
-	return nil, errors.New("SQS-L030 credential not found")
+	if _, err := s.Library(ctx, libraryID); err != nil {
+		return nil, err
+	}
+	return nil, ErrCredentialNotFound
 }
 
 // ConnectionInfo is what a workstation needs.
@@ -139,6 +149,11 @@ func (s *Service) Connection(ctx context.Context, libraryID, credID string) (*Co
 // the password is returned, or it is not returned (there is no
 // reauthentication, ADR 0021).
 func (s *Service) RevealPassword(ctx context.Context, by audit.Actor, libraryID, credID string) (secrets.String, error) {
+	// The library first: a reveal is not recorded for a library whose
+	// connection data cannot be read.
+	if _, err := s.Library(ctx, libraryID); err != nil {
+		return secrets.String{}, err
+	}
 	c, err := s.credential(ctx, libraryID, credID)
 	if err != nil {
 		return secrets.String{}, err
@@ -346,18 +361,18 @@ type NetworkRule struct {
 func (s *Service) NetworkRules(ctx context.Context, libraryID string) ([]NetworkRule, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, library_id, cidr, description FROM network_rules WHERE library_id = ? ORDER BY cidr`, libraryID)
 	if err != nil {
-		return nil, err
+		return nil, store.ReadError(err)
 	}
 	defer rows.Close()
 	var out []NetworkRule
 	for rows.Next() {
 		var r NetworkRule
 		if err := rows.Scan(&r.ID, &r.LibraryID, &r.CIDR, &r.Description); err != nil {
-			return nil, err
+			return nil, store.ReadError(err)
 		}
 		out = append(out, r)
 	}
-	return out, rows.Err()
+	return out, store.ReadError(rows.Err())
 }
 
 // SetNetworkRules replaces the rules of a library. An empty list allows any

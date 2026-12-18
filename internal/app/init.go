@@ -219,6 +219,14 @@ func Init(c *config.Config, out io.Writer) error {
 	if _, err := writeIfMissing(adminPassPath(c), []byte(secrets.GeneratePassword(32).Reveal()+"\n"), 0o400, c.UID, c.GID); err != nil {
 		return err
 	}
+	// The key of the panel certificate is written by sqsolve, not here: once
+	// it exists it gets the check of the other secrets.
+	if _, err := os.Stat(panelKeyPath(c)); err == nil {
+		if err := setMode(panelKeyPath(c), 0o600); err != nil {
+			return err
+		}
+		chown(panelKeyPath(c), c.UID, c.GID)
+	}
 
 	// PostgreSQL configuration inside the db volume.
 	conf := c.PGConfDir()

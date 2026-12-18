@@ -52,6 +52,8 @@ func TestCatalogWithoutTheServer(t *testing.T) {
 	_, err = cl.ActivityMark(ctx, "lib")
 	add("ActivityMark", err)
 	add("ReloadConf", cl.ReloadConf(ctx))
+	_, err = cl.ReloadConfAt(ctx)
+	add("ReloadConfAt", err)
 	_, err = cl.HBAErrors(ctx)
 	add("HBAErrors", err)
 	add("Ping", cl.Ping(ctx))

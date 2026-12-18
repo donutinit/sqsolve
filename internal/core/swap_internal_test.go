@@ -114,7 +114,8 @@ func TestReopenFailedIsReported(t *testing.T) {
 	s, l := catalogOnly(t)
 	ctx := context.Background()
 	err := s.reopenFailed(ctx, &jobs.Run{Job: &jobs.Job{ID: "J1"}}, l, errors.New("grant failed"))
-	if err == nil || !strings.HasPrefix(err.Error(), "SQS-R054 the databases were swapped but reopening the library failed: grant failed") {
+	if err == nil || !strings.HasPrefix(err.Error(), "SQS-R054 the databases were swapped but locking the library after the swap failed: grant failed. The restored data is in place and the library stays closed to its workstations; reconciliation at the next start of sqsolve completes the lock") ||
+		!errors.Is(err, jobs.ErrUnsettled) {
 		t.Fatalf("error %v", err)
 	}
 	if ev, _ := s.Events.Latest(ctx, events.RestoreFailed, l.ID); ev == nil || ev.Severity != events.Critical {

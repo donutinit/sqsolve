@@ -112,6 +112,11 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		if has, err := s.A.Auth.HasAdmin(ctx); err != nil || has {
 			return cmp.Or(err, errSetupDone)
 		}
+		// For the same reason, stored settings that cannot be read stop
+		// the setup here (SQS-C036): they are never replaced.
+		if err := s.A.Svc.SettingsWritable(ctx); err != nil {
+			return err
+		}
 		var err error
 		u, err = s.A.Auth.CreateUser(ctx, audit.Actor{Type: "setup", Name: "setup", IP: s.clientIP(r)}, r.FormValue("username"), r.FormValue("display"), r.FormValue("password"), auth.RoleAdmin)
 		return err
@@ -129,23 +134,24 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		back(humanError(err))
 		return
 	}
-	st := s.A.Svc.Settings(ctx)
-	st.AdvertisedHost = strings.TrimSpace(r.FormValue("host"))
-	if n := strings.TrimSpace(r.FormValue("name")); n != "" {
-		st.InstanceName = n
-	}
-	st.DefaultPolicy.Mode, st.DefaultPolicy.CheckMinutes = core.ModeCron, 15
-	switch r.FormValue("preset") {
-	case "workdays":
-		st.DefaultPolicy.Cron = "0 9-21/4 * * 1-6"
-	case "every4h":
-		st.DefaultPolicy.Cron = "0 */4 * * *"
-	case "daily":
-		st.DefaultPolicy.Cron = "0 2 * * *"
-	default:
-		st.DefaultPolicy.Mode, st.DefaultPolicy.Cron = core.ModeActivity, core.ActivityCron(15)
-	}
-	if err := s.A.Svc.SaveSettings(ctx, audit.Actor{Type: "user", ID: u.ID, Name: u.Username}, st); err != nil {
+	host := strings.TrimSpace(r.FormValue("host"))
+	if err := s.A.Svc.UpdateSettings(ctx, audit.Actor{Type: "user", ID: u.ID, Name: u.Username}, func(st *core.Settings) {
+		st.AdvertisedHost = host
+		if n := strings.TrimSpace(r.FormValue("name")); n != "" {
+			st.InstanceName = n
+		}
+		st.DefaultPolicy.Mode, st.DefaultPolicy.CheckMinutes = core.ModeCron, 15
+		switch r.FormValue("preset") {
+		case "workdays":
+			st.DefaultPolicy.Cron = "0 9-21/4 * * 1-6"
+		case "every4h":
+			st.DefaultPolicy.Cron = "0 */4 * * *"
+		case "daily":
+			st.DefaultPolicy.Cron = "0 2 * * *"
+		default:
+			st.DefaultPolicy.Mode, st.DefaultPolicy.Cron = core.ModeActivity, core.ActivityCron(15)
+		}
+	}); err != nil {
 		back(humanError(err))
 		return
 	}
@@ -155,7 +161,7 @@ func (s *Server) setupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setCookie(w, sessionCookie, token, int(auth.SessionAbsolute.Seconds()))
-	s.A.Audit.BestEffort(ctx, p.Actor(), "setup.complete", "system", "", audit.OK, map[string]any{"advertised_host": st.AdvertisedHost})
+	s.A.Audit.BestEffort(ctx, p.Actor(), "setup.complete", "system", "", audit.OK, map[string]any{"advertised_host": host})
 	http.Redirect(w, r, "/setup/kit", http.StatusSeeOther)
 }
 
@@ -326,8 +332,9 @@ func (s *Server) accountTOTPBegin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	secret, uri := s.A.Auth.BeginTOTP(p.User)
+	_, unreadable := s.A.Svc.AdminSecondFactorRequired(r.Context())
 	s.render(w, r, "totp_setup", "Enable second factor", "account", map[string]any{"Secret": secret, "URI": uri, "Grouped": group4(secret),
-		"Required": s.mustEnroll(r.Context(), p)})
+		"Required": s.mustEnroll(r.Context(), p), "Unreadable": unreadable != nil})
 }
 
 func group4(s string) string {
@@ -353,11 +360,16 @@ func (s *Server) accountTOTPEnable(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "recovery_codes", "Recovery codes", "account", map[string]any{"Codes": codes})
 }
 
+// accountTOTPDisable removes one's own second factor. An administrator's
+// stays while the installation requires it (SQS-A040) or while the stored
+// settings cannot be read (SQS-C037).
 func (s *Server) accountTOTPDisable(w http.ResponseWriter, r *http.Request) {
 	p := principalOf(r)
-	if s.A.Svc.Settings(r.Context()).TOTPRequiredAdmins && p.User.Role == auth.RoleAdmin {
-		s.fail(w, r, "/account", auth.ErrTOTPRequired)
-		return
+	if p.User.Role == auth.RoleAdmin {
+		if required, err := s.A.Svc.AdminSecondFactorRequired(r.Context()); err != nil || required {
+			s.fail(w, r, "/account", cmp.Or(err, auth.ErrTOTPRequired))
+			return
+		}
 	}
 	if err := s.A.Auth.DisableTOTP(r.Context(), p.Actor(), p.User.ID); err != nil {
 		s.fail(w, r, "/account", err)

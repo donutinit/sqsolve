@@ -34,7 +34,9 @@ YAML and all three change (user guide, "Updating").
 Going back: first read the version's rollback note in `CHANGELOG.md`. Going from a version with
 ADR 0024 to 1.1.2 or older: while the new version still runs, reopen every library in maintenance
 (Danger zone, Reopen). Older versions do not give the library roles `LOGIN` back when
-maintenance ends.
+maintenance ends. Going from 1.3.0 to an earlier version: while 1.3.0 still runs, reopen every
+library locked after a restore (Danger zone, "Reopen after the restore", once every workstation
+closed its projects); the catalog copy taken before the upgrade has no lock (ADR 0031).
 
 Then put the exact previous version in `x-sqsolve` (for example `1.1.0`; on TrueNAS, in the
 three places of the stored YAML) and run `docker compose up -d`. If the new version migrated the

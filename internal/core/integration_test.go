@@ -269,12 +269,16 @@ func TestLibraryBackupRestoreLifecycle(t *testing.T) {
 	}
 	e.wait(rj, jobs.Succeeded)
 	open.Close(ctx)
+	// Locked after the replacement until an administrator reopens it (ADR 0031).
+	l, _ = e.svc.Library(ctx, l.ID)
+	if l.PrevDB == "" || l.State != core.StateMaintenance || l.RestoreLockJob != rj.ID {
+		t.Fatalf("prev not recorded or not locked: %+v", l)
+	}
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if n := e.count(l.OwnerRole, pass, l.DBName, "SM_Project"); n != 50 {
 		t.Fatalf("after replace: %d rows", n)
-	}
-	l, _ = e.svc.Library(ctx, l.ID)
-	if l.PrevDB == "" || l.State != core.StateActive {
-		t.Fatalf("prev not recorded: %+v", l)
 	}
 	// Revert brings back the 10-row state.
 	if _, err := e.svc.Revert(ctx, admin, l.ID, "wrong"); err == nil {
@@ -285,6 +289,9 @@ func TestLibraryBackupRestoreLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(vj2, jobs.Succeeded)
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if n := e.count(l.OwnerRole, pass, l.DBName, "SM_Project"); n != 10 {
 		t.Fatalf("after revert: %d rows", n)
 	}
@@ -401,12 +408,17 @@ func TestSwapRecoveryAfterCrash(t *testing.T) {
 		t.Fatal("no reconciliation notes")
 	}
 	l, _ = e.svc.Library(ctx, l.ID)
-	if l.State != core.StateActive || l.PrevDB != prev {
+	// The swap is completed and the library locked under the interrupted job
+	// (ADR 0031).
+	if l.State != core.StateMaintenance || l.PrevDB != prev || l.RestoreLockJob != "J1" || l.RestoreLockType != core.JobRestoreReplace {
 		t.Fatalf("after reconcile: %+v notes %v", l, notes)
 	}
 	// The restored (empty) database is now live; the old one is kept as prev.
 	if db, _ := e.svc.PG.Database(ctx, prev); db == nil {
 		t.Fatal("previous database was dropped")
+	}
+	if err := e.svc.ReopenAfterRestore(ctx, admin, l.ID, true); err != nil {
+		t.Fatal(err)
 	}
 	conn := e.connect(l.OwnerRole, pass, l.DBName)
 	conn.Close(ctx)

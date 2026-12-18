@@ -26,9 +26,18 @@
   of the experimental export), `request` (any other API problem, or the notice of a panel
   action that failed), `health` (the Health page or `GET /api/v1/system/status`) and `doctor`
   (a doctor check on the Health page), each with `path`, the request path, and `check` for the
-  doctor; `postgres.down` (the event); `backup export` (a failed export preparation) with
-  `workspace`. The panel and the API show that text only to whoever has the `diagnostics`
-  permission, and the event and the stored error never (`08-security.md` §5).
+  doctor; `postgres.down` (the event). The panel and the API show that text only to whoever has
+  the `diagnostics` permission, and the event never (`08-security.md` §5).
+- A failed preparation of an export from a backup: one `WARN` line `backup export: the
+  preparation failed` with `workspace`, `job`, `backup` and `err`, the whole cause (the output of
+  `pg_restore`, the message of PostgreSQL or the driver's text of a failed connection), whenever
+  the short error its workspace stores and its job ends with differs from it
+  (`22-project-and-grade-export.md` §8).
+- Stored settings that cannot be read (`08-security.md` §4): one `ERROR` line `the stored
+  settings cannot be read: ...` with `err` (`SQS-C035` and the cause) when reads start failing or
+  fail with another error, and one `INFO` line `the stored settings can be read again` at the
+  first read that succeeds afterwards; nothing in between, whatever the number of requests. A
+  read that fails because its own request or job gave up is not counted.
 
 ## 2. Events and audit log
 
@@ -103,6 +112,7 @@ The "Attention" block of the dashboard (and `attention` in `GET /api/v1/system/s
 | PostgreSQL available | Ping every 5 s, from the start of sqsolve | | Not answering (critical). The event `postgres.down` (critical) comes at the first failed check after it answered or, at startup, after 5 minutes without an answer |
 | PostgreSQL cluster | `pg_control_system()` at each start against the stored identifier (ADR 0023) | | Different: `postgres.cluster_changed`, critical; sqsolve holds |
 | PostgreSQL access rules | Result of the last rewrite of `pg_hba.conf` by the running sqsolve (reconciliation rewrites it at each start) | | The last rewrite failed or was refused for want of its audit entry (`SQS-X040`): "The last change of the PostgreSQL access rules (pg_hba.conf) did not take effect", until a rewrite takes effect; the error is on the Health page (§7) |
+| Stored settings | A read of the stored settings each time the dashboard or `GET /api/v1/system/status` is built | | They cannot be read: "The stored settings cannot be read: a second factor is required of administrators and nothing in Settings can be saved", until a read succeeds; the error is on the Health page (§7) |
 | PostgreSQL version | `server_version_num` against the bundled `pg_dump --version` | Older minor version than `pg_dump`: update the postgres image digest | Different major version (critical) |
 | Total connections | `pg_stat_activity` (client backends) | 80 % of `max_connections` | |
 | Space on `db`, `app`, `backups` | `statfs` of each volume (`db` is mounted read-write at `/var/lib/postgresql`, where sqsolve also writes `pg_hba.conf`) | 80 % | 90 %, or a volume that cannot be measured (`storage.volume_missing`, critical) |
@@ -110,7 +120,7 @@ The "Attention" block of the dashboard (and `attention` in `GET /api/v1/system/s
 | Recent verified backup per library | Catalog, for active libraries and libraries in maintenance older than the threshold (48 h by default, Settings) | No verified backup within the threshold. Unlike `backup.stale` and §3, this line does not spare a library unchanged since its last verified backup (ADR 0022) | |
 | Failed jobs in 24 h | `jobs` | | 1 or more |
 | Certificates | Files, daily; the self-generated panel certificate is renewed first when fewer than 30 days remain | Less than 30 days | Less than 14 days or expired (`tls.expiring` at Error severity) |
-| Library states | Catalog | Initialization expired | No database on the server (critical); a library waiting for Resolve shows as information |
+| Library states | Catalog | Initialization expired; locked after a restore: "<name> is locked after a restore: reopen it once every workstation closed its projects", with a link to its Danger zone (ADR 0031) | No database on the server (critical); a library waiting for Resolve shows as information |
 | Collation version | `pg_database.datcollversion` against the actual one | Different | |
 
 The audit log integrity is not on the dashboard: the daily housekeeping verifies it
@@ -133,7 +143,8 @@ download and recorded in the audit log (`diagnostics.download`). It contains:
 - `version.json`: sqsolve version, commit, installation identifier and start time;
 - `config.json`: listen address, volume paths inside the container, PostgreSQL socket and port,
   UID and GID, workers, time zone and whether the panel serves plain HTTP; `settings.json`: the
-  runtime settings;
+  runtime settings, or only `{"error": ...}` with `SQS-C035` while they cannot be read (never the
+  values that stand in for them);
 - `doctor.json`: the doctor checks (§7);
 - `postgresql/`: the generated `postgresql.conf` and `pg_hba.conf` (secret-free by design), the
   databases with size, owner and connection state, the server state and the roles with their
@@ -156,7 +167,10 @@ superuser password file for a reader who does not have the `diagnostics` permiss
    (`warn` from 80 %, `fail` from 90 %).
 2. Volume markers: the backups volume belongs to this installation (`fail` otherwise); the `db`
    and `app` markers (`warn` when missing, `fail` when foreign or swapped).
-3. Secrets present with permissions 0400: the master key and the `sqsolve_admin` password.
+3. Secrets present with permissions 0400: the master key and the `sqsolve_admin` password; and
+   the key of the panel certificate (`app/tls/panel.key`, 0600) once sqsolve has written it. Each
+   fails with the `SQS-C010` text of the start when its group or others can read it or anyone
+   but its owner can write it.
 4. PostgreSQL answers over the socket (version, connections; `warn` without page checksums); its
    version against the bundled `pg_dump`; cluster identity (ADR 0023); the superuser over the
    local socket. These checks are skipped when PostgreSQL does not answer.
@@ -167,6 +181,8 @@ superuser password file for a reader who does not have the `diagnostics` permiss
 6. Databases on the server that are not in the catalog (`warn`).
 7. Audit chain intact.
 8. Integrity of the SQLite database.
+9. The stored settings can be read ("Stored settings"; `fail` with `SQS-C035` and the cause).
+   Each run reads them, so `sqsolve doctor` sees it from its own process too.
 
 `sqsolve doctor` exits with an error when a check fails; with `--json` it prints the list and
 exits without error.

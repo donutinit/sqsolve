@@ -9,6 +9,7 @@ import (
 
 	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/drp"
+	"github.com/donutinit/sqsolve/internal/store"
 )
 
 // Errors of the experimental export (ADR 0019, docs 22 §8).
@@ -44,7 +45,8 @@ func (s *Service) AuditExport(ctx context.Context, by audit.Actor, l *Library, s
 	})
 }
 
-// ExportStatus maps an export error to an HTTP status.
+// ExportStatus maps an export error to an HTTP status: 500 for a failure of
+// the catalog (store.Failed), which is no refusal.
 func ExportStatus(err error) int {
 	switch {
 	case errors.Is(err, ErrExportsDisabled), errors.Is(err, ErrExportNotReady):
@@ -53,6 +55,8 @@ func ExportStatus(err error) int {
 		return 404
 	case errors.Is(err, ErrExportUnavailable), errors.Is(err, audit.ErrUnavailable):
 		return 503
+	case store.Failed(err):
+		return 500
 	}
 	return 422
 }

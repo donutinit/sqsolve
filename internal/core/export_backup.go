@@ -5,12 +5,17 @@ package core
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/drp"
+	"github.com/donutinit/sqsolve/internal/execx"
 	"github.com/donutinit/sqsolve/internal/jobs"
 	"github.com/donutinit/sqsolve/internal/pg"
 	"github.com/donutinit/sqsolve/internal/store"
@@ -69,7 +74,61 @@ func scanWorkspace(row interface{ Scan(...any) error }) (*ExportWorkspace, error
 		return nil, err
 	}
 	w.CreatedAt, w.ExpiresAt = store.ParseT(created), store.ParseT(expires)
+	if w.State == WorkspaceFailed {
+		w.Error = shownWorkspaceError(w.Error)
+	}
 	return &w, nil
+}
+
+// The error of a failed preparation is stored in its workspace, which every
+// reader sees (the export page, GET /api/v1/backups/{id}/export), and is the
+// error of its job (its page, the job.failed event): a short text with its
+// code. The whole cause, with the output of pg_restore, the name of the
+// temporary database or the socket path, goes only to the sqsolve log
+// (docs 08 §5).
+
+// errExportStopped is the error of a preparation cancelled while queued or
+// while running, or cut by a stop of sqsolve.
+var errExportStopped = errors.New("SQS-B094 the preparation of the export was cancelled or stopped before it finished")
+
+// errWorkspaceCreate is the shown error of a temporary database that could
+// not be created: the SQLSTATE of PostgreSQL's refusal, whose message can
+// name the database, or the public text of a failed connection.
+func errWorkspaceCreate(cause error) error {
+	why := "the cause is in the sqsolve log"
+	var pe *pgconn.PgError
+	if text, hidden := pg.Public(cause); hidden {
+		why = text
+	} else if errors.As(cause, &pe) {
+		why = "PostgreSQL answered with SQLSTATE " + pe.Code + " (its message is in the sqsolve log)"
+	}
+	return fmt.Errorf("SQS-B093 the temporary database could not be created: %s", why)
+}
+
+// errWorkspaceRestore is the shown error of a pg_restore into the temporary
+// database that failed: its exit code, not its output. An error of sqsolve
+// before pg_restore runs (the path of the backup, the program) is shown as
+// it is.
+func errWorkspaceRestore(cause error) error {
+	var run *execx.Error
+	if errors.As(cause, &run) {
+		return fmt.Errorf("SQS-B092 the backup could not be restored into the temporary database: pg_restore exited with code %d; its output is in the sqsolve log", run.ExitCode)
+	}
+	text, _ := pg.Public(cause)
+	return errors.New(text)
+}
+
+// shownWorkspaceError is the error of a failed workspace as it is shown.
+// Versions before 1.3.0 stored the whole error of the temporary restore: the
+// output of pg_restore (SQS-R010) or the message of PostgreSQL (with its
+// SQLSTATE in parentheses), which can name the temporary database or the
+// socket. Such a text is not shown; the texts stored now never have either
+// form.
+func shownWorkspaceError(stored string) string {
+	if strings.HasPrefix(stored, "SQS-R010 ") || strings.Contains(stored, "(SQLSTATE ") {
+		return "SQS-B095 the error of this preparation was stored by an earlier version of sqsolve and is not shown; prepare the export again"
+	}
+	return stored
 }
 
 // BackupExportWorkspace returns the latest workspace of a backup, or nil.
@@ -78,7 +137,7 @@ func (s *Service) BackupExportWorkspace(ctx context.Context, backupID string) (*
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
-	return w, err
+	return w, store.ReadError(err)
 }
 
 func (s *Service) workspace(ctx context.Context, id string) (*ExportWorkspace, error) {
@@ -102,11 +161,16 @@ func (s *Service) PrepareBackupExport(ctx context.Context, by audit.Actor, backu
 	if !b.Usable() {
 		return nil, nil, errors.New("SQS-E005 the backup is not available (it failed or was deleted)")
 	}
-	if w, _ := s.BackupExportWorkspace(ctx, backupID); w.Live(s.now()) {
+	// A workspace that cannot be read may be live: no second one is made.
+	w, err := s.BackupExportWorkspace(ctx, backupID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if w.Live(s.now()) {
 		j, _ := s.Jobs.Get(ctx, w.JobID)
 		return w, j, nil
 	}
-	w := &ExportWorkspace{ID: ulid.New(), BackupID: b.ID, State: WorkspacePreparing, CreatedAt: s.now(), ExpiresAt: s.now().Add(ExportWorkspaceTTL)}
+	w = &ExportWorkspace{ID: ulid.New(), BackupID: b.ID, State: WorkspacePreparing, CreatedAt: s.now(), ExpiresAt: s.now().Add(ExportWorkspaceTTL)}
 	w.DBName = pg.ExportDB(ulid.Short(w.ID))
 	// The row exists before the job: a dispatcher that starts the job at
 	// once must find its workspace.
@@ -142,38 +206,68 @@ func (s *Service) runBackupExport(ctx context.Context, r *jobs.Run) error {
 	if err != nil {
 		return err
 	}
-	// The stored error is read by every viewer: the driver's text of a
-	// failed connection goes only to the process log (docs 08 §5).
-	fail := func(cause error) error {
-		s.PG.DropDatabase(context.WithoutCancel(ctx), w.DBName)
-		shown := s.ReaderError(cause, "backup export", false, "workspace", w.ID)
-		s.DB.ExecContext(context.WithoutCancel(ctx), `UPDATE export_workspaces SET state = 'failed', error = ? WHERE id = ?`, shown.Error(), w.ID)
-		return cause
+	// fail stores shown, or the public text of cause, in the workspace and
+	// returns it as the job's error; cause goes whole to the sqsolve log.
+	fail := func(cause, shown error) error {
+		c := context.WithoutCancel(ctx)
+		s.PG.DropDatabase(c, w.DBName)
+		switch {
+		case ctx.Err() != nil:
+			shown = errExportStopped
+		case shown == nil:
+			text, _ := pg.Public(cause)
+			shown = errors.New(text)
+		}
+		if shown.Error() != cause.Error() {
+			s.Log.Warn("backup export: the preparation failed", "workspace", w.ID, "job", r.Job.ID, "backup", b.ID, "err", cause)
+		}
+		s.DB.ExecContext(c, `UPDATE export_workspaces SET state = 'failed', error = ? WHERE id = ?`, shown.Error(), w.ID)
+		return shown
 	}
 	if b.Status != BackupOK {
-		return fail(fmt.Errorf("SQS-B021 the backup is not available (%s)", b.Status))
+		return fail(fmt.Errorf("SQS-B021 the backup is not available (%s)", b.Status), nil)
 	}
 	if err := r.Step("space", func() error { return s.checkRestoreSpace(b, "the export workspace") }); err != nil {
-		return fail(err)
+		return fail(err, nil)
 	}
 	if err := r.Step("verify_l1", func() error { return s.verifyL1(ctx, b.ID) }); err != nil {
-		return fail(err)
+		return fail(err, nil)
 	}
 	r.Progress(15)
+	var shown error
 	err = r.Step("temporary_restore", func() error {
 		if err := s.PG.CreateDatabase(ctx, w.DBName, pg.AdminRole); err != nil {
+			shown = errWorkspaceCreate(err)
 			return err
 		}
 		s.PG.SetDatabaseConnLimit(ctx, w.DBName, 4)
-		return s.pgRestoreBackup(ctx, b, w.DBName, "")
+		if err := s.pgRestoreBackup(ctx, b, w.DBName, ""); err != nil {
+			shown = errWorkspaceRestore(err)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
-		return fail(err)
+		return fail(err, shown)
 	}
 	expires := s.now().Add(ExportWorkspaceTTL)
 	s.DB.ExecContext(ctx, `UPDATE export_workspaces SET state = 'ready', expires_at = ? WHERE id = ?`, store.T(expires), w.ID)
 	r.Infof("Backup ready to export until %s", expires.In(s.Cfg.Location).Format("15:04"))
 	return nil
+}
+
+// exportCancelled settles the workspace of an export job cancelled while it
+// was queued: nothing was created for it, and a workspace left preparing
+// would answer every new request with that job until it expired.
+func (s *Service) exportCancelled(ctx context.Context, j *jobs.Job) {
+	var p ExportWorkspaceParams
+	if err := json.Unmarshal(j.Params, &p); err != nil || p.WorkspaceID == "" {
+		return
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE export_workspaces SET state = 'failed', error = ? WHERE id = ? AND state = 'preparing'`,
+		errExportStopped.Error(), p.WorkspaceID); err != nil {
+		s.Log.Error("could not settle the workspace of a cancelled export; it expires in two hours", "workspace", p.WorkspaceID, "job", j.ID, "err", err)
+	}
 }
 
 // OpenBackupExport opens an export session on the ready workspace of a

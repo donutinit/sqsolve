@@ -169,14 +169,22 @@ func TestUndecidedSwapKeepsItsDatabases(t *testing.T) {
 	hold.Close(ctx)
 	notes = e.start()
 	got := e.lib(a.ID)
-	if got.State != core.StateActive || got.PrevDB != prev {
-		t.Fatalf("after the second start: state %s prev %q\n%s", got.State, got.PrevDB, notes)
+	// Completed and locked under the interrupted job (ADR 0031): no
+	// workstation connects until an administrator reopens it.
+	if got.State != core.StateMaintenance || got.PrevDB != prev || got.RestoreLockJob != "JS1" {
+		t.Fatalf("after the second start: state %s prev %q lock %q\n%s", got.State, got.PrevDB, got.RestoreLockJob, notes)
 	}
 	if e.db(restored) != nil || e.db(prev) == nil {
 		t.Fatalf("swap not completed\n%s", notes)
 	}
+	if err := e.reach(a.OwnerRole, pass, a.DBName); err == nil {
+		t.Fatal("a workstation connects to the library locked after the swap")
+	}
+	if err := e.svc.ReopenAfterRestore(ctx, admin, a.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := e.reach(a.OwnerRole, pass, a.DBName); err != nil {
-		t.Fatalf("workstation cannot connect after the swap completed: %v", err)
+		t.Fatalf("workstation cannot connect after the swap completed and the library was reopened: %v", err)
 	}
 	su2, err := e.c.Connect(ctx, "postgres", e.c.SuperPass, a.DBName)
 	if err != nil {
@@ -570,7 +578,8 @@ func TestSettledButUnrecordedSwapIsNotReplayed(t *testing.T) {
 		lib  *core.Library
 		prev string
 	}{{m, mPrev}, {tr, tPrev}} {
-		if got := e.lib(l.lib.ID); got.State != core.StateActive || got.PrevDB != l.prev {
+		// Completed, and locked after it (ADR 0031).
+		if got := e.lib(l.lib.ID); got.State != core.StateMaintenance || !got.RestoreLocked() || got.PrevDB != l.prev {
 			t.Fatalf("%s: swap not completed: state %s prev %q\n%s", l.lib.Slug, got.State, got.PrevDB, notes)
 		}
 	}
@@ -582,7 +591,11 @@ func TestSettledButUnrecordedSwapIsNotReplayed(t *testing.T) {
 	if !strings.Contains(notes, "disk full") {
 		t.Fatalf("notes do not carry the cause:\n%s", notes)
 	}
-	// The library moves on.
+	// The library moves on: reopened after the restore, then put in
+	// maintenance by hand.
+	if err := e.svc.ReopenAfterRestore(ctx, admin, m.ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := e.svc.SetMaintenance(ctx, admin, m.ID, true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -854,11 +867,23 @@ func TestReconciledSwapReportsAFailedReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	notes := e.start()
-	if !strings.Contains(notes, "reopen_fail: the swap is complete, but reopening the library reported: ") || !strings.Contains(notes, "catalog refused") {
-		t.Fatalf("notes do not report the failed reopening:\n%s", notes)
+	if !strings.Contains(notes, "reopen_fail: the swap is complete, but locking the library after it reported: ") || !strings.Contains(notes, "catalog refused") {
+		t.Fatalf("notes do not report the failed lock:\n%s", notes)
 	}
-	if e.pendingFlag("JF1") != 0 {
-		t.Fatal("the completed swap is pending")
+	// The lock is not complete: the job stays pending, the library restoring
+	// and closed to its roles, instead of being reopened by step 4 (ADR 0031).
+	if e.pendingFlag("JF1") != 1 {
+		t.Fatal("a swap whose lock failed was settled")
+	}
+	if got := e.lib(l.ID); got.State != core.StateRestoring || e.canLogin(l.OwnerRole) {
+		t.Fatalf("after the failed lock: state %s, login %v", got.State, e.canLogin(l.OwnerRole))
+	}
+	if _, err := e.svc.DB.ExecContext(ctx, `DROP TRIGGER refuse_reopen`); err != nil {
+		t.Fatal(err)
+	}
+	notes = e.start()
+	if got := e.lib(l.ID); got.State != core.StateMaintenance || got.RestoreLockJob != "JF1" || e.pendingFlag("JF1") != 0 || e.canLogin(l.OwnerRole) {
+		t.Fatalf("the next start did not complete the lock: %+v pending %d\n%s", got, e.pendingFlag("JF1"), notes)
 	}
 }
 

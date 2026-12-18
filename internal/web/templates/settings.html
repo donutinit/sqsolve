@@ -11,6 +11,9 @@
 
 {{if eq .Data.Tab "general"}}
 <section class="card">
+  {{if .Data.SettingsErr}}
+  <div class="flash error" role="alert">{{.Data.SettingsErr}}. Until they can be read, a second factor is required of administrators, the trash and previous states are kept for {{$st.TrashDays}} days, a library that becomes active gets a policy with the largest retention, and nothing here can be saved. <a href="/health">Health</a> shows the problem.</div>
+  {{else}}
   <form method="post" action="/settings/general" class="form">
     {{template "csrf" .CSRF}}
     <fieldset {{if not ($p.Can "settings.edit")}}disabled{{end}}>
@@ -55,6 +58,7 @@
     </fieldset>
     {{if $p.Can "settings.edit"}}<div class="actions"><button type="submit">Save</button></div>{{end}}
   </form>
+  {{end}}
 </section>
 {{if $p.Can "settings.edit"}}
 <section class="card">

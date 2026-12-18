@@ -95,6 +95,11 @@ type Spec struct {
 	// cancel or retry a job of this type. Empty means administrators only.
 	Action string
 	Run    func(ctx context.Context, r *Run) error
+	// Cancelled runs after a job of this type was cancelled while queued,
+	// before it started, to give up what its request prepared (the catalog
+	// row of a library being created, the workspace of an export). It does
+	// not run for a running job, whose Run undoes its own work.
+	Cancelled func(ctx context.Context, j *Job)
 }
 
 // Job is a stored job.
@@ -192,6 +197,17 @@ type Manager struct {
 	stop    atomic.Bool
 	wg      sync.WaitGroup
 
+	// runner is set by Start: this process runs jobs (the server). A
+	// console process never sets it.
+	runner atomic.Bool
+	// heartbeatEvery is how often the runner writes the heartbeat of the
+	// jobs it runs, and heartbeatStale how old a heartbeat may be for a
+	// process that runs no jobs to count the job as running (ADR 0032).
+	heartbeatEvery time.Duration
+	heartbeatStale time.Duration
+	// noBeat stops the heartbeat (tests: a crashed server).
+	noBeat atomic.Bool
+
 	// finishWaits are the pauses between attempts to record the final
 	// state of a job.
 	finishWaits []time.Duration
@@ -223,9 +239,21 @@ func NewManager(db *store.DB, ev *events.Recorder, bus *events.Bus, log *slog.Lo
 		running: map[string]*runningJob{},
 		wake:    make(chan struct{}, 1),
 
-		finishWaits: []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second, 5 * time.Second},
+		heartbeatEvery: HeartbeatEvery,
+		heartbeatStale: HeartbeatStale,
+		finishWaits:    []time.Duration{100 * time.Millisecond, 500 * time.Millisecond, 2 * time.Second, 5 * time.Second},
 	}
 }
+
+// HeartbeatEvery is how often the server writes the heartbeat of each job
+// it runs; HeartbeatStale is the age after which a console process no longer
+// counts a running job as held (ADR 0032): a server that stopped or crashed
+// leaves its rows running until its next start, and they must not hold the
+// identity of a unique job meanwhile.
+const (
+	HeartbeatEvery = 10 * time.Second
+	HeartbeatStale = 45 * time.Second
+)
 
 // SetAudit gives the manager the audit log that Audited jobs write to.
 func (m *Manager) SetAudit(l *audit.Log) { m.audit = l }
@@ -292,8 +320,10 @@ func Priority(p int) Option { return func(o *enqueueOpts) { o.priority = p } }
 // Unique makes the type, the library and the parameters the identity of the
 // job (ADR 0028): a queued or running job of the same type and library is
 // returned when its canonical parameters are the same, and the request is
-// refused with ErrConflict when they differ. A row left "running" that this
-// process is not running (its final update failed) does not count.
+// refused with ErrConflict when they differ. In the process that runs jobs,
+// a row left "running" that it is not running (its final update failed)
+// does not count. A process that runs no jobs (the console) counts a
+// running row while its heartbeat is recent (ADR 0032).
 func Unique() Option { return func(o *enqueueOpts) { o.unique = true } }
 
 // UniqueAny is Unique where any job of the type serves (a backup of the
@@ -411,24 +441,48 @@ func (m *Manager) Enqueue(ctx context.Context, typ, libraryID string, params any
 }
 
 // pending returns the oldest queued job of the type and library, or a
-// running one this process is actually running, with its parameters; ""
-// when there is none.
+// running one, with its parameters; "" when there is none. A running row
+// counts when this process runs it or, in a process that runs no jobs, when
+// its heartbeat is recent: the server is running it (ADR 0032).
 func (m *Manager) pending(ctx context.Context, tx *sql.Tx, typ, libraryID string) (id, params string, err error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, state, params FROM jobs WHERE type = ? AND library_id = ? AND state IN ('queued', 'running') ORDER BY created_at`, typ, libraryID)
+	rows, err := tx.QueryContext(ctx, `SELECT id, state, params, heartbeat_at FROM jobs WHERE type = ? AND library_id = ? AND state IN ('queued', 'running') ORDER BY created_at`, typ, libraryID)
 	if err != nil {
 		return "", "", err
 	}
 	defer rows.Close()
+	fresh := store.T(time.Now().Add(-m.heartbeatStale))
 	for rows.Next() {
-		var state string
-		if err := rows.Scan(&id, &state, &params); err != nil {
+		var state, beat string
+		if err := rows.Scan(&id, &state, &params, &beat); err != nil {
 			return "", "", err
 		}
-		if State(state) == Queued || m.isRunning(id) {
+		if State(state) == Queued || m.isRunning(id) || !m.runner.Load() && beat >= fresh {
 			return id, params, nil
 		}
 	}
 	return "", "", rows.Err()
+}
+
+// beat writes the heartbeat of the jobs this process runs. A write that
+// fails is logged; the next tick tries again.
+func (m *Manager) beat(ctx context.Context) {
+	if m.noBeat.Load() {
+		return
+	}
+	m.mu.Lock()
+	ids := make([]any, 0, len(m.running)+1)
+	ids = append(ids, store.NowT())
+	for id := range m.running {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+	if len(ids) == 1 {
+		return
+	}
+	q := `UPDATE jobs SET heartbeat_at = ? WHERE state = 'running' AND id IN (?` + strings.Repeat(", ?", len(ids)-2) + `)`
+	if _, err := m.db.ExecContext(ctx, q, ids...); err != nil && ctx.Err() == nil {
+		m.log.Warn("could not write the heartbeat of the running jobs", "err", err)
+	}
 }
 
 func (m *Manager) isRunning(id string) bool {
@@ -471,7 +525,8 @@ func (m *Manager) scanJob(row interface{ Scan(...any) error }) (*Job, error) {
 	j.FinishedAt = store.NullT(finished)
 	j.Title = m.Title(j.Type)
 	if s, ok := m.specs[j.Type]; ok {
-		j.Cancellable = s.Cancellable && !j.State.Finished()
+		// A queued job of any type can be cancelled: nothing of it has run.
+		j.Cancellable = j.State == Queued || s.Cancellable && j.State == Running
 		j.Retryable = s.Retryable && j.State.retryable()
 	}
 	return &j, nil
@@ -608,7 +663,8 @@ var ErrNotCancellable = errors.New("SQS-J003 this job cannot be cancelled right 
 // ErrEnded is returned when the job to cancel has already ended.
 var ErrEnded = errors.New("SQS-J006 the job has already ended")
 
-// Cancel stops a queued or cancellable running job.
+// Cancel stops a queued job of any type, or a running job of a cancellable
+// type.
 func (m *Manager) Cancel(ctx context.Context, id string) error {
 	res, err := m.db.ExecContext(ctx, `UPDATE jobs SET state = 'cancelled', finished_at = ? WHERE id = ? AND state = 'queued'`, store.NowT(), id)
 	if err != nil {
@@ -617,6 +673,9 @@ func (m *Manager) Cancel(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 1 {
 		if j, err := m.Get(ctx, id); err == nil {
 			m.recordResult(ctx, j, Cancelled, "")
+			if f := m.specs[j.Type].Cancelled; f != nil {
+				f(context.WithoutCancel(ctx), j)
+			}
 		}
 		m.bus.Publish("job:"+id, Update{JobID: id, State: Cancelled})
 		m.bus.Publish("jobs", Update{JobID: id, State: Cancelled})
@@ -759,9 +818,24 @@ func (m *Manager) Purge(ctx context.Context, before time.Time) (int64, error) {
 	return res.RowsAffected()
 }
 
-// Start runs the dispatcher until ctx ends.
+// Start runs the dispatcher, and the heartbeat of the jobs it runs, until
+// ctx ends. Only the process that runs jobs calls it.
 func (m *Manager) Start(ctx context.Context) {
-	m.wg.Add(1)
+	m.runner.Store(true)
+	m.wg.Add(2)
+	go func() {
+		defer m.wg.Done()
+		t := time.NewTicker(m.heartbeatEvery)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				m.beat(ctx)
+			}
+		}
+	}()
 	go func() {
 		defer m.wg.Done()
 		t := time.NewTicker(time.Second)
@@ -915,7 +989,8 @@ func (m *Manager) tryStart(ctx context.Context, j *Job) bool {
 	m.busy++
 	m.running[j.ID] = &runningJob{cancel: cancel, cancellable: spec.Cancellable}
 	m.mu.Unlock()
-	res, err := m.db.ExecContext(ctx, `UPDATE jobs SET state = 'running', started_at = ? WHERE id = ? AND state = 'queued'`, store.NowT(), j.ID)
+	now := store.NowT()
+	res, err := m.db.ExecContext(ctx, `UPDATE jobs SET state = 'running', started_at = ?, heartbeat_at = ? WHERE id = ? AND state = 'queued'`, now, now, j.ID)
 	var n int64
 	if err == nil {
 		n, err = res.RowsAffected()
@@ -935,8 +1010,8 @@ func (m *Manager) tryStart(ctx context.Context, j *Job) bool {
 		}
 		return false
 	}
-	now := time.Now()
-	j.StartedAt = &now
+	started := time.Now()
+	j.StartedAt = &started
 	j.State = Running
 	m.wg.Add(1)
 	go m.execute(jctx, cancel, j, spec)

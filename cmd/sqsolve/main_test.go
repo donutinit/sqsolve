@@ -21,6 +21,7 @@ import (
 	"github.com/donutinit/sqsolve/internal/app"
 	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/config"
+	"github.com/donutinit/sqsolve/internal/core"
 	"github.com/donutinit/sqsolve/internal/events"
 	"github.com/donutinit/sqsolve/internal/jobs"
 	"github.com/donutinit/sqsolve/internal/notify"
@@ -138,5 +139,27 @@ func TestServeRefusesAnotherUser(t *testing.T) {
 	}
 	if _, err := os.Stat(app); !os.IsNotExist(err) {
 		t.Fatal("a refused start created the application folder")
+	}
+}
+
+// K-03 (ADR 0032): `sqsolve restore --replace` says whether it queued a job
+// or joined the same replacement already queued or running, and that a
+// replacement leaves the library locked (ADR 0031).
+func TestRestoreNote(t *testing.T) {
+	before := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	lock := "When it succeeds the library stays locked: reopen it in the panel (Danger zone) or the API once every workstation closed its projects.\n"
+	for _, c := range []struct {
+		name string
+		j    jobs.Job
+		want string
+	}{
+		{"queued now", jobs.Job{ID: "J1", Type: core.JobRestoreReplace, State: jobs.Queued, CreatedAt: before}, "Job J1 queued.\n" + lock},
+		{"joined running", jobs.Job{ID: "J2", Type: core.JobRestoreReplace, State: jobs.Running, CreatedAt: before.Add(-time.Second)},
+			"The same replacement is already running as job J2; this request joined it and queued nothing.\n" + lock},
+		{"as new", jobs.Job{ID: "J3", Type: core.JobRestoreNew, State: jobs.Queued, CreatedAt: before.Add(time.Second)}, "Job J3 queued.\n"},
+	} {
+		if got := restoreNote(&c.j, before); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }

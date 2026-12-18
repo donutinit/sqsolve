@@ -82,6 +82,27 @@ services (optional egress), containers and host (volumes).
   second factor from the panel (`SQS-A040`, their own or another's); a lost one is reset with
   `sqsolve admin disable-totp` from the console, and the account must enroll again at its next
   request. API tokens are not affected.
+- Stored settings that cannot be read (`SQS-C035`: a value that does not decode, damaged or
+  written by another version, or a SQLite error) never weaken the configuration. Until a read
+  succeeds, safe values stand in for them: the second factor is required of administrators, as
+  above (the enrollment page says why), and removing any administrator's second factor from the
+  panel is refused with `SQS-C037` (`sqsolve admin disable-totp` still works); the days in the
+  trash and the days a previous state is kept count as 3650, the longest period, so no database
+  is scheduled for deletion, and no orphan `__prev` is dropped, earlier than configured; a
+  library that becomes active meanwhile takes as its own policy the factory schedule with the
+  largest retention (1000 of each kind, at least 100 verified), so retention deletes no backup
+  the stored default policy would keep; the experimental exports stay off; `pg_hba.conf` is not
+  rewritten (`SQS-P044`, §7). The installation name, the advertised address, the initialization
+  window, the hours without a backup before the warning and the maximum upload take their factory
+  values. Nothing saves the stand-in values: Settings, General shows the error in place of its
+  form, and a change of the settings (General, the setup wizard, `SaveSettings` itself) is
+  refused with `SQS-C036` and writes neither the settings nor an audit entry; the setup wizard
+  refuses before it creates the administrator or spends the installation code. The failure is
+  logged when it starts and when it ends, and the dashboard, the Health page and `sqsolve
+  doctor` report it until a read succeeds (`13-observability.md` §1, §4 and §7). What was
+  recorded during the failure stays as recorded: a library moved to the trash keeps its purge
+  date 3650 days ahead (Purge now removes it sooner), a previous state its expiry (a newer
+  replace supersedes it), and a library its own policy (its Schedule tab changes it).
 - API tokens: `sqs_` prefix, 32 random bytes, shown only once, stored as SHA-256. Scopes:
   `read`, `backup`, `restore`, `export`, `admin`. Maximum expiry 365 days.
 - Changing a password (one's own in Account, or another user's in Settings, Users) clears a
@@ -113,7 +134,7 @@ portal is a roadmap direction):
 | Restore by replacing, revert, recreate | No | No | Yes |
 | Export projects and grades (experimental, if enabled) | No | Yes | Yes |
 | Import, pin or delete a backup | No | No | Yes |
-| Create, edit, maintenance, delete libraries | No | No | Yes |
+| Create, edit, maintenance (also reopening a library locked after a restore), delete libraries | No | No | Yes |
 | Credentials, network rules, end a session | No | No | Yes |
 | Backup policies, notifications | No | No | Yes |
 | Users, other people's tokens, system settings, diagnostics bundle | No | No | Yes |
@@ -133,10 +154,14 @@ failed and in the `detail` of every API problem. Everyone else reads the message
 driver's text, ending in "the connection to PostgreSQL failed (the cause is in the sqsolve
 log)", and the whole text goes to the process log (`13-observability.md` §1). A text that is
 stored or sent keeps that public text for everyone: the message of `postgres.down` (also in the
-notifications) and the error of a failed export preparation. `sqsolve doctor` on the console
-and the diagnostic bundle are for administrators and keep the whole text. There is no audit
-entry: no secret is disclosed. The error of a failed job (its page, `GET /api/v1/jobs/{id}` and
-the `job.failed` event) and the output of `pg_dump` and `pg_restore` are not covered.
+notifications). A failed preparation of an export from a backup stores, and ends its job with, a
+short error with its code (`SQS-B092` to `SQS-B094`, `22-project-and-grade-export.md` §8): not
+the output of `pg_restore`, the name of the temporary database or the socket path, which go only
+to the process log; an error an earlier version stored whole is shown as `SQS-B095`. `sqsolve
+doctor` on the console and the diagnostic bundle are for administrators and keep the whole text.
+There is no audit entry: no secret is disclosed. The error of any other failed job (its page,
+`GET /api/v1/jobs/{id}` and the `job.failed` event), the job logs and the output of `pg_dump` and
+`pg_restore` in them are not covered: every role reads job pages and job logs (`view`).
 `TestPublicHidesConnectionErrors`, `TestPublicWithARealServer`,
 `TestReaderErrorHidesTheConnection`, `TestExportErrorsHideTheConnection` and the tests named in
 `16-testing.md` §5 check it.
@@ -148,7 +173,7 @@ Authorization in Resolve: it exists only at the connection level. What can reall
 | Which credential enters which library | Yes | Roles and `pg_hba.conf` |
 | From which networks | Yes | `pg_hba.conf`. PoC-08: the workstation's real IP is visible on the LAN with Docker on TrueNAS; through the TrueNAS Tailscale app every connection arrives from the container's address |
 | How many connections | Yes | `CONNECTION LIMIT` |
-| Temporary lock | Yes | Maintenance: `NOLOGIN` on the library roles (ADR 0024; what Resolve shows when it is refused is To be confirmed); before a rename: `ALLOW_CONNECTIONS` |
+| Temporary lock | Yes | Maintenance: `NOLOGIN` on the library roles (ADR 0024; Resolve Studio 21.2.2 shows "Critical Error Saving Project" when a save is refused, `docs/acceptance/1.3.0.md`); before a rename: `ALLOW_CONNECTIONS`. A restore by replacing or a revert sets the roles `NOLOGIN` before its renames and keeps them so after the swap until an administrator reopens the library, confirming that every workstation closed its projects (ADR 0031). The confirmation is the administrator's statement: sqsolve cannot verify it |
 | Read only | No | sqsolve offers no read-only access; whether Resolve works with one was not evaluated (PoC-09 step 3 was not run) |
 | Permissions per project, bin or timeline | DISCARDED | Resolve does not enforce it: any role that gets in can do everything inside the library |
 | Collaborator identity in chat | DISCARDED | Each workstation defines it; it is not verifiable |
@@ -171,16 +196,22 @@ Modes are enforced, not only documented. sqsolve refuses to start (`SQS-C010`, w
 `SQS-C100` or `SQS-C013`) when the master key or the `sqsolve_admin` password can be read by its
 group or by others, or written by anyone but its owner (at most 0600); the `postgres` password is
 the one secret shared with a group, and may be at most 0640 (`SQS-C014`). The doctor checks
-(`sqsolve doctor` and the Health page) apply the same rule to the master key and the
-`sqsolve_admin` password. `sqsolve-init` stops with `SQS-C085` when it cannot set the mode of a
+(`sqsolve doctor` and the Health page) apply the same rule to the master key, the
+`sqsolve_admin` password and the panel key. `sqsolve-init` stops with `SQS-C085` when it cannot set the mode of a
 secret, whether the file was already there or was written in that run, of the PostgreSQL TLS key
 or certificate, or of the folders of the app volume and of the PostgreSQL configuration that hold
 them, including when an ACL on the volume keeps a wider mode: it reads the mode back after
 setting it. On the backups volume and the db volume root, which hold no secret of sqsolve, it
 only warns, so a NAS share that refuses a mode does not stop PostgreSQL. The panel key
-(`app/tls/panel.key`) is written by `sqsolve`, not by `sqsolve-init`: with mode 0600, and the
-write fails when that mode cannot be set, but nothing reads its mode back; what `sqsolve-init`
-checks there is the mode 0700 of its folder `app/tls`.
+(`app/tls/panel.key`) is written by `sqsolve`, not by `sqsolve-init`, with mode 0600, and is a
+private secret like the master key: `sqsolve` reads its mode back after writing it and before
+reading it, and refuses to start when its group or others can read it (`SQS-C010`, wrapped in
+`SQS-C020`; nothing is replaced or set aside), a new self-signed or renewed pair whose key is
+read back wider stops the start or the renewal (`SQS-C020`, `SQS-C082`), an uploaded certificate
+whose key is read back wider is saved but not put in use (`SQS-C101`), the doctor checks apply
+the same rule, and `sqsolve-init` sets it back to 0600 on every run once it exists, checking it
+like the other secrets (`SQS-C085`). `sqsolve-init` also checks the mode 0700 of its folder
+`app/tls`.
 The TLS key and certificate pairs are written so that a power cut never leaves a key next to a
 certificate of another pair (`fsx.WritePair`: each step is synced before the next).
 
@@ -272,8 +303,14 @@ cannot be written, the action is not done and the caller gets `SQS-X040` (503 in
 |---|---|---|
 | Change inside SQLite (users, roles, panel passwords, API tokens, settings, pin or unpin a backup, unlock a user, turn the second factor on or off, notification channels, remove a blocked backup row from the catalog) | In the same transaction (`RecordTx`) | `ok` |
 | Action that runs as a job (library create, delete, purge, untrash; the purge of expired trash, actor `system`; back up now; verify a backup; restores, revert, recreate; import; export preparation; maintenance jobs, also from the console; Retry; upgrade window) | In the transaction that queues the job, with `job_id` (`jobs.Audited`) | `accepted`, then `ok` or `failed` (with `state` and `error_code`) when the job ends |
-| Change in PostgreSQL, in files or in several steps (delete a backup, rotate a password, add or revoke a member, network rules, maintenance, end a session, reopen the initialization window, close an export workspace, regenerate `pg_hba.conf`, the rewrite of `pg_hba.conf` that follows a settings change or the addition of a member (`postgres.hba`), edit a library, change a backup policy, install a panel certificate, cancel a job) | Before the change; the change does not run without it (`Audit.Do`) | `accepted`, then `ok` or `failed` (with `error`); a result that cannot be written after a successful change is `SQS-X041`, and after a failed change the error of the change is returned and the result that could not be written is logged |
+| Change in PostgreSQL, in files or in several steps (delete a backup, rotate a password, add or revoke a member, network rules, maintenance, end a session, reopen the initialization window, close an export workspace, regenerate `pg_hba.conf`, the rewrite of `pg_hba.conf` that follows a settings change or the addition of a member (`postgres.hba`), edit a library, change a backup policy, install a panel certificate, cancel a job; and the deletions sqsolve makes on its own, actor `system`: a backup that retention deletes (`backup.expire`), the expiry of a previous state (`library.prev_expire`) and an orphan previous state that the daily pass drops (`library.prev_sweep`)) | Before the change; the change does not run without it (`Audit.Do`) | `accepted`, then `ok` or `failed` (with `error`); a result that cannot be written after a successful change is `SQS-X041`, and after a failed change the error of the change is returned and the result that could not be written is logged |
 | Disclosure (reveal a password, download a backup, the recovery kit, the diagnostics, an export) | Before anything is sent (`Audit.Require`) | `ok` |
+
+Reopening a library locked after a restore (ADR 0031) is a `library.maintenance` entry, written
+before the roles get `LOGIN` back, whose details carry `on` (false), `restore_lock_job`,
+`restore_lock_type` and `projects_closed` (true): the job that locked the library and the
+administrator's confirmation that every workstation closed its projects. A request without that
+confirmation is refused (`SQS-R064`) before any entry is written.
 
 A revocation or a maintenance that is done only in part is `failed`, and its error says what was
 done: a revocation recorded although its role's sessions could not be closed (`SQS-L081`), a
@@ -291,7 +328,20 @@ problem into an outage. The purge of a library whose time in the trash ended is 
 the daily pass queues it as `library.purge` with actor `system` and the details `slug` and
 `purge_after`; without that entry nothing is queued, the pass logs a warning with `SQS-X040` and
 a later pass tries again. A purge by hand and the automatic purge share one job (ADR 0029): the
-one queued first writes the entries of the job, and the other joins it and writes none.
+one queued first writes the entries of the job, and the other joins it and writes none. The
+daily pass does not queue a purge that databases of the library role stop (`SQS-L046`), so such
+a library leaves no entry at every pass (docs 11 §7.8). The other deletions sqsolve makes on its
+own are not best effort either. Each backup that retention deletes has `backup.expire` (target
+the backup; details `library_id`, `kind`, `started_at`, `file_path`), written before its files
+go; the expiry of a previous state has `library.prev_expire` and each orphan previous state the
+daily pass drops has `library.prev_sweep` (target the library; details `slug`, `database`,
+`backup_id` of the verified backup of that database that covers it, and `expired_at` for the
+expiry), written right before the `DROP DATABASE`. Without the `accepted` entry nothing is
+deleted, the failure is logged (for a previous state, also a `library.prev_kept` warning with
+`SQS-X040`) and a later pass tries again; a deletion whose result cannot be written is done and
+logged. The leftovers of failed backups, which hold no usable backup, are cleaned without an
+entry; the drops that are steps of an audited job (a restore, a revert, a purge) are covered by
+the entries of that job.
 Accepting a new PostgreSQL cluster (`postgres.cluster_accepted`) is stored with its entry or not
 at all. If that transaction fails, the failure is logged, the start
 goes on and the acceptance is tried again at the next start, as long as
@@ -321,8 +371,9 @@ the code of 1.2.2 on 2026-10-26;
 `TestCatalogChangesNeedTheirAuditEntry`, `TestUnlockAndTOTPNeedTheirAuditEntry`,
 `TestChannelChangesNeedTheirAuditEntry`, `TestMemberAddNeedsItsAuditEntry`,
 `TestJobCancelNeedsItsAuditEntry`, `TestClusterAcceptedIsAnnouncedOnlyOnceStored`,
-`TestSettingsHBARewriteNeedsItsAuditEntry`, `TestMemberAddAuditsItsHBARewrite` and
-`TestAutomaticPurgeIsAudited` inject the failure.
+`TestSettingsHBARewriteNeedsItsAuditEntry`, `TestMemberAddAuditsItsHBARewrite`,
+`TestAutomaticPurgeIsAudited`, `TestRetentionDeletionsAreAudited` and
+`TestAutomaticPreviousStateDropsAreAudited` inject the failure.
 
 ## 10. Incident response and disclosure
 

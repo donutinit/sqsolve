@@ -10,7 +10,7 @@
 | **Unsupported** | Does not work or is not tested |
 
 Target of the policy: the current major Resolve family is supported, plus the latest version of
-the previous one that Blackmagic declares compatible at library level. As of 1.2.6 no Resolve
+the previous one that Blackmagic declares compatible at library level. As of 1.3.0 no Resolve
 version reaches "Supported". The full script in §4 remains incomplete, including a real library
 upgrade. The matrix uses "Verified" for the checks that passed.
 sqsolve does not check a library's declared Resolve version against this matrix; showing
@@ -22,7 +22,7 @@ the matrix in the panel is a roadmap item (`docs/20-roadmap.md`).
 
 | Version | Level | Basis for the decision |
 |---|---|---|
-| Studio 21.2.2 on macOS and Linux | Verified for the listed checks | Build 9, PostgreSQL 18.7. [Two workstations](acceptance/resolve-21.2.2.md) verified Create on macOS, Connect with a member on Linux, TLS 1.3 including TLS only, collaboration over SSH forwards, import of a Mac backup, restore as new, replace and revert. Resolve reported successful restores with ownership errors on macOS. Linux lost edits during maintenance. Close projects first. |
+| Studio 21.2.2 on macOS and Linux | Verified for the listed checks | Build 9, PostgreSQL 18.7. [Two workstations](acceptance/resolve-21.2.2.md) verified Create on macOS, Connect with a member on Linux, TLS 1.3 including TLS only, collaboration over SSH forwards, import of a Mac backup, restore as new, replace and revert. Resolve reported successful restores with ownership errors on macOS. Linux lost edits during maintenance. Close projects first. With 1.3.0 ([acceptance](acceptance/1.3.0.md)), both refused to save during the lock after a replace or revert ("Critical Error Saving Project"), and a project left open without saving wrote old edits after the reopening. |
 | Studio 21.1.1 on Linux | Verified | Build 10 with PostgreSQL 18.6, in the PoCs of 2026-10-19 (`docs/poc/`) and the acceptance records (`docs/acceptance/1.0.md`; `docs/acceptance/1.2.2.md`, on Fedora Linux 44): "Create" in the initialization window (E1) and daily use without `CREATEDB`; "Connect" to an empty database (E0) fails (PoC-01). Fingerprint stable under use (PoC-03). A library restored by sqsolve opens in Resolve (PoC-04 step 3). TLS 1.3 negotiated on its own with `sslmode=prefer`, the self-signed certificate accepted without verification, connects with `hostssl` required (PoC-06). Real client IP on the LAN (PoC-08). After replace and revert Resolve reconnects on its own and its next save writes into the restored library (PoC-09, acceptance 1.2.2). Experimental export verified on 2026-10-19 (`22` §6, §3 below) |
 | 21.1.x on macOS and Windows, other 21.1.x builds | Expected | Blackmagic declares libraries on PostgreSQL 13+ and ships 18 [01 §4]. No TLS record for these builds (PoC-06) |
 | 21.0.x | Expected | Same family; upgrading to 21.1.x is recommended |
@@ -65,7 +65,7 @@ Not validated with real Resolve, on any version or platform:
    characters, for example `21.1.1`). It is copied into each backup's manifest.
 2. **Schema fingerprint** (`07` §9) compared with the registry of known fingerprints included in
    each sqsolve version (`internal/compat/fingerprints.json`), which also indicates which
-   exports were verified with that fingerprint (`verified`). In 1.2.6 the registry holds one
+   exports were verified with that fingerprint (`verified`). In 1.3.0 the registry holds one
    fingerprint: Resolve 21.1.1 (`21.1.1.0010`, `DbPrjVer` 17), `drx` and `drp` verified on
    2026-10-19. The export pages show "Not verified with Resolve" for any other fingerprint; the
    registry is used only by the experimental export. Studio 21.2.2 produced the same fingerprint.
@@ -89,7 +89,10 @@ any version: the 21.1.1 and 21.2.2 records are in `docs/poc/` and
    reopen.
 3. Open a library from the previous version; record whether Resolve asks to upgrade it and the
    fingerprint before and after.
-4. sqsolve backup, restore as a copy and by swap; open in Resolve.
+4. sqsolve backup, restore as a copy and by swap; open in Resolve. For a replace and a revert,
+   leave a project open during the swap and record what Resolve shows while the library is
+   locked after the restore (ADR 0031), then close the project, reopen the library in the panel
+   and open the project again.
 5. Restore a sqsolve backup in Resolve and a Resolve backup in sqsolve (PoC-04).
 6. Collaboration between two workstations.
 7. If the experimental export is active: run the kit from `22` §6 (export with sqsolve and with

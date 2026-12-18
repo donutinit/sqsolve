@@ -113,6 +113,29 @@ type Library struct {
 	TrashedAt            *time.Time
 	PurgeAfter           *time.Time
 	PurgedAt             *time.Time
+	// RestoreLockJob, RestoreLockType and RestoreLockAt name the restore by
+	// replacing or the revert that swapped the database and left the library
+	// locked: in maintenance, its roles NOLOGIN, until an administrator
+	// reopens it after every workstation closed its projects (ADR 0031).
+	RestoreLockJob  string
+	RestoreLockType string
+	RestoreLockAt   *time.Time
+}
+
+// RestoreLocked reports whether the library is locked after a restore by
+// replacing or a revert (ADR 0031). Such a library is in maintenance, and
+// every step that would open it to its roles opens it in maintenance
+// instead, until ReopenAfterRestore.
+func (l *Library) RestoreLocked() bool { return l.RestoreLockJob != "" }
+
+// StatusLabel is the label of the state shown to people: a library locked
+// after a restore is told apart from one an administrator put in
+// maintenance.
+func (l *Library) StatusLabel() string {
+	if l.RestoreLocked() && l.State == StateMaintenance {
+		return "Locked after restore"
+	}
+	return l.State.Label()
 }
 
 // Live reports whether the library has a live database that Resolve uses.
@@ -122,15 +145,17 @@ func (l *Library) Live() bool {
 
 const libCols = `id, slug, display_name, state, db_name, owner_role, creation_strategy, init_window_expires_at, init_table_count,
 	resolve_version, schema_fingerprint, schema_table_count, fingerprint_checked_at, connection_limit, notes, trash_db_name,
-	prev_db_name, prev_expires_at, prev_backup_id, created_at, updated_at, trashed_at, purge_after, purged_at`
+	prev_db_name, prev_expires_at, prev_backup_id, created_at, updated_at, trashed_at, purge_after, purged_at,
+	restore_lock_job, restore_lock_type, restore_lock_at`
 
 func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	var l Library
-	var state, created, updated string
+	var state, created, updated, lockAt string
 	var initExp, fpAt, prevExp, trashed, purgeAfter, purged sql.NullString
 	err := row.Scan(&l.ID, &l.Slug, &l.DisplayName, &state, &l.DBName, &l.OwnerRole, &l.Strategy, &initExp, &l.InitTableCount,
 		&l.ResolveVersion, &l.Fingerprint, &l.TableCount, &fpAt, &l.ConnLimit, &l.Notes, &l.TrashDB,
-		&l.PrevDB, &prevExp, &l.PrevBackupID, &created, &updated, &trashed, &purgeAfter, &purged)
+		&l.PrevDB, &prevExp, &l.PrevBackupID, &created, &updated, &trashed, &purgeAfter, &purged,
+		&l.RestoreLockJob, &l.RestoreLockType, &lockAt)
 	if err != nil {
 		return nil, err
 	}
@@ -143,19 +168,21 @@ func scanLibrary(row interface{ Scan(...any) error }) (*Library, error) {
 	l.TrashedAt = store.NullT(trashed)
 	l.PurgeAfter = store.NullT(purgeAfter)
 	l.PurgedAt = store.NullT(purged)
+	l.RestoreLockAt = store.NullT(sql.NullString{String: lockAt, Valid: lockAt != ""})
 	return &l, nil
 }
 
 // ErrLibraryNotFound is returned for unknown libraries.
 var ErrLibraryNotFound = errors.New("SQS-L002 library not found")
 
-// Library returns one library by id.
+// Library returns one library by id. Any error other than ErrLibraryNotFound
+// is a failure of the catalog (store.Failed).
 func (s *Service) Library(ctx context.Context, id string) (*Library, error) {
 	l, err := scanLibrary(s.DB.QueryRowContext(ctx, `SELECT `+libCols+` FROM libraries WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLibraryNotFound
 	}
-	return l, err
+	return l, store.ReadError(err)
 }
 
 // LibraryBySlug returns the non-purged library with that slug.
@@ -164,7 +191,7 @@ func (s *Service) LibraryBySlug(ctx context.Context, slug string) (*Library, err
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrLibraryNotFound
 	}
-	return l, err
+	return l, store.ReadError(err)
 }
 
 // ListOptions filter libraries.
@@ -189,22 +216,26 @@ func (s *Service) Libraries(ctx context.Context, o ListOptions) ([]*Library, err
 	q += ` ORDER BY display_name COLLATE NOCASE, slug`
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, store.ReadError(err)
 	}
 	defer rows.Close()
 	var out []*Library
 	for rows.Next() {
 		l, err := scanLibrary(rows)
 		if err != nil {
-			return nil, err
+			return nil, store.ReadError(err)
 		}
 		out = append(out, l)
 	}
-	return out, rows.Err()
+	return out, store.ReadError(rows.Err())
 }
 
+// setState records the state of a library. A library locked after a restore
+// (ADR 0031) that would become active becomes maintenance instead: only
+// ReopenAfterRestore opens it.
 func (s *Service) setState(ctx context.Context, id string, st State) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = ?, updated_at = ? WHERE id = ?`, string(st), store.NowT(), id)
+	_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = CASE WHEN ? = 'active' AND restore_lock_job <> '' THEN 'maintenance' ELSE ? END, updated_at = ? WHERE id = ?`,
+		string(st), string(st), store.NowT(), id)
 	return err
 }
 
@@ -274,8 +305,11 @@ func (s *Service) SlugAvailable(ctx context.Context, slug string) error {
 	if err := pg.ValidateSlug(slug); err != nil {
 		return err
 	}
+	// A catalog that cannot be read says nothing about the identifier.
 	if _, err := s.LibraryBySlug(ctx, slug); err == nil {
 		return fmt.Errorf("SQS-L004 a library with identifier %q already exists", slug)
+	} else if !errors.Is(err, ErrLibraryNotFound) {
+		return err
 	}
 	if taken, err := s.PG.DatabaseNameTaken(ctx, slug); err != nil {
 		return err
@@ -350,6 +384,22 @@ func (s *Service) forgetProvisioning(ctx context.Context, id string, cause error
 	return cause
 }
 
+// creationCancelled settles a library whose creation (library.create) or
+// restore as a new library (restore.new) was cancelled while queued. Only
+// its catalog row exists, nothing on the server, and the row would stay
+// "provisioning", with its identifier taken, until the next start: it is
+// purged, as a creation that failed is. If this write fails, the next start
+// does it (reconciliation of a library left provisioning).
+func (s *Service) creationCancelled(ctx context.Context, j *jobs.Job) {
+	if j.LibraryID == "" {
+		return
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'purged', purged_at = ?, notes = notes || ? WHERE id = ? AND state = 'provisioning'`,
+		store.NowT(), "\n[creation cancelled before it started]", j.LibraryID); err != nil {
+		s.Log.Error("could not purge a library whose creation was cancelled; the next start does it", "library", j.LibraryID, "job", j.ID, "err", err)
+	}
+}
+
 func (s *Service) runLibraryCreate(ctx context.Context, r *jobs.Run) error {
 	l, err := s.Library(ctx, r.Job.LibraryID)
 	if err != nil {
@@ -414,32 +464,40 @@ func (s *Service) runLibraryCreate(ctx context.Context, r *jobs.Run) error {
 				return err
 			}
 			createdDB = true
-			if err := s.PG.SecureDatabase(ctx, l.DBName, []string{l.OwnerRole}); err != nil {
-				return err
-			}
-			if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', updated_at = ? WHERE id = ?`, store.NowT(), l.ID); err != nil {
-				return err
-			}
-			return s.ensurePolicy(ctx, l.ID)
-		})
-		if err != nil {
-			return rollback(err)
-		}
-	} else {
-		err = r.Step("open_window", func() error {
-			mins := s.Settings(ctx).InitWindowMinutes
-			exp := s.now().Add(time.Duration(mins) * time.Minute)
-			_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'awaiting_init', init_window_expires_at = ?, init_table_count = -1, updated_at = ? WHERE id = ?`,
-				store.T(exp), store.NowT(), l.ID)
-			r.Infof("Initialization window open until %s", exp.In(s.Cfg.Location).Format("15:04"))
-			return err
+			return s.PG.SecureDatabase(ctx, l.DBName, []string{l.OwnerRole})
 		})
 		if err != nil {
 			return rollback(err)
 		}
 	}
 	r.Progress(80)
-	if err := r.Step("network_access", func() error { return s.SyncHBA(ctx) }); err != nil {
+	// The role and, with E0, the database are ready: the library's
+	// pg_hba.conf lines are put in force before the catalog makes it active
+	// (E0) or opens its window (E1), so a client that connects as soon as it
+	// sees that state is let in (openAccess, K-19).
+	err = r.Step("network_access", func() error {
+		if l.Strategy == StrategyPrecreate {
+			if err := s.openAccess(ctx, l.ID, func() error {
+				_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', updated_at = ? WHERE id = ?`, store.NowT(), l.ID)
+				return err
+			}); err != nil {
+				return err
+			}
+			return s.ensurePolicy(ctx, l.ID)
+		}
+		var exp time.Time
+		if err := s.openAccess(ctx, l.ID, func() error {
+			exp = s.now().Add(time.Duration(s.Settings(ctx).InitWindowMinutes) * time.Minute)
+			_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'awaiting_init', init_window_expires_at = ?, init_table_count = -1, updated_at = ? WHERE id = ?`,
+				store.T(exp), store.NowT(), l.ID)
+			return err
+		}); err != nil {
+			return err
+		}
+		r.Infof("Initialization window open until %s", exp.In(s.Cfg.Location).Format("15:04"))
+		return nil
+	})
+	if err != nil {
 		return rollback(err)
 	}
 	s.Events.Emit(ctx, events.Event{Type: events.LibraryCreated, LibraryID: l.ID, JobID: r.Job.ID,
@@ -461,16 +519,19 @@ func (s *Service) ReopenInitWindow(ctx context.Context, by audit.Actor, id strin
 		if err := s.PG.SetRoleCreateDB(ctx, l.OwnerRole, true); err != nil {
 			return err
 		}
-		exp := s.now().Add(time.Duration(s.Settings(ctx).InitWindowMinutes) * time.Minute)
-		if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'awaiting_init', init_window_expires_at = ?, init_table_count = -1, updated_at = ? WHERE id = ?`, store.T(exp), store.NowT(), id); err != nil {
+		// The lines of an expired window are back in force before the
+		// catalog says the window is open (openAccess, K-19).
+		err := s.openAccess(ctx, id, func() error {
+			exp := s.now().Add(time.Duration(s.Settings(ctx).InitWindowMinutes) * time.Minute)
+			_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'awaiting_init', init_window_expires_at = ?, init_table_count = -1, updated_at = ? WHERE id = ?`, store.T(exp), store.NowT(), id)
+			return err
+		})
+		if err != nil && l.State == StateInitExpired {
 			// The library keeps its state: an expired window does not keep
 			// CREATEDB, which nothing takes back in that state.
-			if l.State == StateInitExpired {
-				err = errors.Join(err, s.PG.SetRoleCreateDB(context.WithoutCancel(ctx), l.OwnerRole, false))
-			}
-			return err
+			err = errors.Join(err, s.PG.SetRoleCreateDB(context.WithoutCancel(ctx), l.OwnerRole, false))
 		}
-		return s.SyncHBA(ctx)
+		return err
 	})
 }
 
@@ -667,6 +728,9 @@ func (s *Service) SetMaintenance(ctx context.Context, by audit.Actor, id string,
 	if on && l.State != StateActive || !on && l.State != StateMaintenance {
 		return 0, fmt.Errorf("SQS-L015 cannot change maintenance in state %s", l.State.Label())
 	}
+	if !on && l.RestoreLocked() {
+		return 0, errRestoreLocked(l)
+	}
 	st, typ, msg := StateActive, events.LibraryMaintenanceOff, "Connections reopened for %q"
 	if on {
 		st, typ, msg = StateMaintenance, events.LibraryMaintenanceOn, "%q is in maintenance: it does not accept new connections"
@@ -705,6 +769,76 @@ func (s *Service) SetMaintenance(ctx context.Context, by audit.Actor, id string,
 	return n, err
 }
 
+// errRestoreLocked refuses to reopen a library locked after a restore without
+// the confirmation that every workstation closed its projects (ADR 0031).
+func errRestoreLocked(l *Library) error {
+	return fmt.Errorf("SQS-R064 %s is locked after a restore (job %s): confirm that every workstation closed the projects of this library, or quit Resolve, before reopening it", l.Slug, l.RestoreLockJob)
+}
+
+// ReopenAfterRestore ends the lock that a restore by replacing or a revert
+// left on a library (ADR 0031) and opens it to its workstations, as leaving
+// maintenance does: LOGIN again for the roles whose credential is active, a
+// revoked member stays NOLOGIN. projectsClosed is the administrator's
+// confirmation that every workstation closed the library's projects since the
+// restore (or quit Resolve); without it nothing changes (SQS-R064). The audit
+// entry goes first (ADR 0026), with the job that locked the library.
+func (s *Service) ReopenAfterRestore(ctx context.Context, by audit.Actor, id string, projectsClosed bool) error {
+	l, err := s.Library(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !l.RestoreLocked() || l.State != StateMaintenance {
+		return fmt.Errorf("SQS-R065 %s is not locked after a restore (state %s); nothing was changed", l.Slug, l.State.Label())
+	}
+	if !projectsClosed {
+		return errRestoreLocked(l)
+	}
+	details := map[string]any{"on": false, "restore_lock_job": l.RestoreLockJob, "restore_lock_type": l.RestoreLockType, "projects_closed": true}
+	err = s.Audit.Do(ctx, by, "library.maintenance", "library", id, details, func() error {
+		open := *l
+		open.RestoreLockJob, open.RestoreLockType, open.RestoreLockAt = "", "", nil
+		if _, err := s.applyAccess(ctx, &open, StateActive); err != nil {
+			s.applyAccess(context.WithoutCancel(ctx), l, StateMaintenance)
+			return err
+		}
+		// Only the lock that was confirmed: a newer restore that locked the
+		// library again meanwhile keeps it locked.
+		res, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', restore_lock_job = '', restore_lock_type = '', restore_lock_at = '', updated_at = ?
+			WHERE id = ? AND state = 'maintenance' AND restore_lock_job = ?`, store.NowT(), id, l.RestoreLockJob)
+		if err == nil {
+			if n, _ := res.RowsAffected(); n != 1 {
+				err = fmt.Errorf("SQS-R066 %s changed while it was being reopened; it stays locked, look at it again", l.Slug)
+			}
+		}
+		if err != nil {
+			s.applyAccess(context.WithoutCancel(ctx), l, StateMaintenance)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	s.Events.Emit(ctx, events.Event{Type: events.LibraryMaintenanceOff, LibraryID: id,
+		Message: fmt.Sprintf("Connections reopened for %q after its restore; the administrator confirmed that every workstation closed its projects", l.DisplayName)})
+	return nil
+}
+
+// Reopen opens a library in maintenance to its workstations: SetMaintenance
+// off, or ReopenAfterRestore for one locked after a restore, which needs
+// projectsClosed.
+func (s *Service) Reopen(ctx context.Context, by audit.Actor, id string, projectsClosed bool) error {
+	l, err := s.Library(ctx, id)
+	if err != nil {
+		return err
+	}
+	if l.RestoreLocked() {
+		return s.ReopenAfterRestore(ctx, by, id, projectsClosed)
+	}
+	_, err = s.SetMaintenance(ctx, by, id, false, false)
+	return err
+}
+
 // applyAccess makes PostgreSQL grant what state st promises (ADR 0024), so it
 // is also the compensation of any step that locked a library. It is
 // idempotent and applies every part even if one fails:
@@ -717,8 +851,14 @@ func (s *Service) SetMaintenance(ctx context.Context, by audit.Actor, id string,
 //
 // For a live database it also repeats the grants and the per-database role of
 // the members, which stay behind when another database takes the name. Revoked
-// credentials never get LOGIN back. It returns the roles whose login changed.
+// credentials never get LOGIN back. A library locked after a restore gets the
+// access of maintenance when st is active. It returns the roles whose login
+// changed.
 func (s *Service) applyAccess(ctx context.Context, l *Library, st State) ([]string, error) {
+	if st == StateActive && l.RestoreLocked() {
+		// Locked after a restore (ADR 0031): only ReopenAfterRestore opens it.
+		st = StateMaintenance
+	}
 	switch st {
 	case StateActive, StateMaintenance, StateAwaitingInit, StateInitExpired, StateMissing:
 	default:
@@ -825,10 +965,47 @@ func (s *Service) closeSessions(ctx context.Context, r *jobs.Run, db string) err
 // cannot close) gives a clear error instead of PostgreSQL's.
 func (s *Service) renameDB(ctx context.Context, from, to string) error {
 	err := s.PG.RenameDatabase(ctx, from, to)
+	if ferr := fault("rename.answer " + to); ferr != nil {
+		// A test loses the answer: the rename happened or not, as above.
+		err = ferr
+	}
 	if pg.IsCode(err, "55006") {
 		return fmt.Errorf("SQS-L052 the database %s still has sessions sqsolve cannot close (for example a superuser session); close them and try again: %w", from, err)
 	}
 	return err
+}
+
+// renameOutcome tells whether a rename of from to to that returned err took
+// effect (K-20). PostgreSQL's own answer (pg.IsServerError) means it did not:
+// the statement was refused and rolled back. Any other error may have come
+// after the server applied it (the connection broke before its answer), so
+// the names are looked up: to taken and from free means it did, the opposite
+// that it did not. known is false when the lookup fails or finds neither
+// case; the caller then changes nothing more and leaves the decision to
+// reconciliation, which looks again at the next start.
+func (s *Service) renameOutcome(ctx context.Context, from, to string, err error) (done, known bool) {
+	if err == nil {
+		return true, true
+	}
+	if pg.IsServerError(err) {
+		return false, true
+	}
+	c := context.WithoutCancel(ctx)
+	toTaken, err1 := s.PG.DatabaseNameTaken(c, to)
+	fromTaken, err2 := s.PG.DatabaseNameTaken(c, from)
+	if ferr := fault("rename.lookup"); ferr != nil {
+		err1 = ferr
+	}
+	if err1 != nil || err2 != nil {
+		return false, false
+	}
+	switch {
+	case toTaken && !fromTaken:
+		return true, true
+	case fromTaken && !toTaken:
+		return false, true
+	}
+	return false, false
 }
 
 // Sessions lists sessions of a library.
@@ -1006,7 +1183,7 @@ func (s *Service) policyRow(ctx context.Context, libraryID string) (p Policy, ow
 		return Policy{}, false, nil
 	}
 	p.LastCheckAt = store.NullT(lastCheck)
-	return p, err == nil, err
+	return p, err == nil, store.ReadError(err)
 }
 
 // SetPolicy stores the policy and updates the schedules.

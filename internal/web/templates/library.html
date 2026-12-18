@@ -43,6 +43,7 @@
     </section>
   {{else if eq $l.State "trashed"}}
     <section class="card"><h2>In the trash</h2><p>Nobody can connect. It will be deleted from the server on {{dt $l.PurgeAfter}}; its backups are kept.</p>
+      {{with .Data.PurgeBlockers}}<div class="flash warn" role="status">The purge waits: the library user still owns {{range $i, $d := .}}{{if $i}}, {{end}}<code>{{$d.Name}}</code>{{if $d.Invalid}} (invalid: an interrupted DROP DATABASE left it){{end}}{{end}}, which the purge does not drop. Review each one on the Health page and drop it or give it another owner as the PostgreSQL superuser (docs/runbooks/blocked-purge.md); the next daily pass then purges the library.</div>{{end}}
       {{if $p.Can "library.delete"}}<div class="actions">
         <form method="post" action="/libraries/{{$id}}/untrash">{{template "csrf" $csrf}}<button type="submit">Recover</button></form>
         <a class="button danger" href="/libraries/{{$id}}/purge">Purge now</a></div>{{end}}
@@ -50,7 +51,8 @@
   {{else if eq $l.State "purged"}}
     <section class="card"><h2>Purged</h2><p>It no longer exists on the server. Its backups remain in the catalog and can be restored as a new library.</p><p><a href="?tab=backups">View backups</a></p></section>
   {{else}}
-    {{if eq $l.State "maintenance"}}<div class="flash info" role="status">In maintenance: it does not accept new connections. <a href="?tab=danger">Reopen</a></div>{{end}}
+    {{if and (eq $l.State "maintenance") $l.RestoreLocked}}<div class="flash warn" role="status">Locked after a restore (job <a href="/jobs/{{$l.RestoreLockJob}}" class="mono">{{$l.RestoreLockJob}}</a>, {{dt $l.RestoreLockAt}}): no workstation can connect, so none can save old edits into the restored data. Reopen it once every workstation closed the projects of this library or quit Resolve. A workstation that shows "Critical Error Saving Project" cannot close the project while the library is locked: quit Resolve there. <a href="?tab=danger">Reopen</a></div>
+    {{else if eq $l.State "maintenance"}}<div class="flash info" role="status">In maintenance: it does not accept new connections. <a href="?tab=danger">Reopen</a></div>{{end}}
     <section class="card">
       <h2>Connect a workstation</h2>
       <p>In DaVinci Resolve, open the Project Manager, add a network project library (PostgreSQL) with the <strong>Connect</strong> option and use these values:</p>
@@ -266,7 +268,12 @@
       <button type="submit" class="warn">Put in maintenance</button></form>
   </div>
   {{end}}
-  {{if and ($p.Can "library.maintenance") (eq $l.State "maintenance")}}
+  {{if and ($p.Can "library.maintenance") (eq $l.State "maintenance") $l.RestoreLocked}}
+  <div class="dz-item"><div><h3>Reopen after the restore</h3><p>A workstation that kept a project of this library open since before the restore still has the old edits in memory and would save them over the restored data. <strong>Close the projects of this library on every workstation, or quit Resolve, before reopening.</strong> Active credentials get their access back; revoked ones stay revoked.</p></div>
+    <form method="post" action="/libraries/{{$id}}/maintenance" class="form">{{template "csrf" $csrf}}<input type="hidden" name="on" value="0">
+      <label class="check"><input type="checkbox" name="projects_closed" required> Every workstation closed the projects of this library, or quit Resolve, since the restore</label>
+      <button type="submit" class="warn">Reopen</button></form></div>
+  {{else if and ($p.Can "library.maintenance") (eq $l.State "maintenance")}}
   <div class="dz-item"><div><h3>Reopen connections</h3><p>The library accepts workstations again.</p></div>
     <form method="post" action="/libraries/{{$id}}/maintenance">{{template "csrf" $csrf}}<input type="hidden" name="on" value="0"><button type="submit">Reopen</button></form></div>
   {{end}}

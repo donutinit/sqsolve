@@ -152,3 +152,27 @@ func TestReadGroupFilePermissions(t *testing.T) {
 		t.Fatalf("%v %q", err, s.Reveal())
 	}
 }
+
+// K-17: CheckFile applies the rule of ReadFile to a private secret read by
+// other means (the key of the panel certificate), with the same refusal.
+func TestCheckFilePermissions(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "panel.key")
+	if err := CheckFile(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing file: %v", err)
+	}
+	os.WriteFile(p, []byte("key\n"), 0o600)
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o604, 0o660, 0o700} {
+		os.Chmod(p, mode)
+		want := fmt.Sprintf("SQS-C010 permissions too open on a secrets file: %s has mode %o and may have at most 600", p, mode)
+		if err := CheckFile(p); !errors.Is(err, ErrPermissions) || err.Error() != want {
+			t.Fatalf("mode %o: want %q, got %v", mode, want, err)
+		}
+	}
+	for _, mode := range []os.FileMode{0o400, 0o600, 0} {
+		os.Chmod(p, mode)
+		if err := CheckFile(p); err != nil {
+			t.Fatalf("mode %o: %v", mode, err)
+		}
+	}
+}

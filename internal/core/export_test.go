@@ -78,3 +78,23 @@ func SetFaultHook(f func(point string) error) (restore func()) {
 	hookFault.Store(&f)
 	return func() { hookFault.Store(nil) }
 }
+
+// HoldHBA takes the lock of the pg_hba.conf rewrites, so a job that needs one
+// waits; release gives it back.
+func (s *Service) HoldHBA() (release func()) {
+	s.hbaMu.Lock()
+	return s.hbaMu.Unlock
+}
+
+// SetAccessOpenedHook runs f in openAccess once the pg_hba.conf lines of the
+// library id are in force and before its state is recorded. The returned
+// function removes it.
+func SetAccessOpenedHook(f func(id string)) (restore func()) {
+	hookAccessOpened.Store(&f)
+	return func() { hookAccessOpened.Store(nil) }
+}
+
+// OpenAccess runs openAccess.
+func (s *Service) OpenAccess(ctx context.Context, id string, commit func() error) error {
+	return s.openAccess(ctx, id, commit)
+}

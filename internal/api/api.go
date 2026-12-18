@@ -24,6 +24,7 @@ import (
 	"github.com/donutinit/sqsolve/internal/events"
 	"github.com/donutinit/sqsolve/internal/health"
 	"github.com/donutinit/sqsolve/internal/jobs"
+	"github.com/donutinit/sqsolve/internal/store"
 )
 
 // API holds the dependencies.
@@ -99,16 +100,27 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, err error)
 	json.NewEncoder(w).Encode(Problem{Type: typ, Title: title, Status: status, Detail: msg, Code: code, Instance: r.URL.Path})
 }
 
-// statusFor maps service errors to HTTP status codes.
+// notFound reports whether err says that the library, backup, job or
+// credential a request names does not exist.
+func notFound(err error) bool {
+	return errors.Is(err, core.ErrLibraryNotFound) || errors.Is(err, core.ErrBackupNotFound) || errors.Is(err, jobs.ErrNotFound) ||
+		errors.Is(err, core.ErrCredentialNotFound)
+}
+
+// statusFor maps service errors to HTTP status codes. A failure of the
+// catalog (store.Failed) is 500: it is a failure of sqsolve, not a refusal of
+// the request (docs 10 §1).
 func statusFor(err error) int {
 	switch {
-	case errors.Is(err, core.ErrLibraryNotFound), errors.Is(err, core.ErrBackupNotFound), errors.Is(err, jobs.ErrNotFound):
+	case notFound(err):
 		return http.StatusNotFound
 	case errors.Is(err, jobs.ErrNotCancellable), errors.Is(err, jobs.ErrEnded), errors.Is(err, core.ErrBackupPath),
 		errors.Is(err, core.ErrBackupPathUnchecked), errors.Is(err, jobs.ErrConflict):
 		return http.StatusConflict
 	case errors.Is(err, audit.ErrUnavailable):
 		return http.StatusServiceUnavailable
+	case store.Failed(err):
+		return http.StatusInternalServerError
 	}
 	msg := err.Error()
 	switch {
@@ -120,11 +132,12 @@ func statusFor(err error) int {
 	return http.StatusUnprocessableEntity
 }
 
-// readStatus is the status of a failed read of the library or the job that
-// the path names: 404 when it does not exist, 500 when the catalog could not
-// be read (a failure of sqsolve, not a refusal of the request).
+// readStatus is the status of a failed read of the library, the backup or
+// the job that the path names: 404 when it does not exist, 500 when the
+// catalog could not be read (a failure of sqsolve, not a refusal of the
+// request).
 func readStatus(err error) int {
-	if errors.Is(err, core.ErrLibraryNotFound) || errors.Is(err, jobs.ErrNotFound) {
+	if notFound(err) {
 		return http.StatusNotFound
 	}
 	return http.StatusInternalServerError
@@ -167,8 +180,12 @@ func (a *API) guard(action auth.Action, h handler) http.HandlerFunc {
 			return
 		}
 		// The panel's enrollment requirement also holds for the same browser
-		// session here; tokens are separate credentials and not affected.
-		if auth.MustEnrollTOTP(p, func() bool { return a.A.Svc.Settings(r.Context()).TOTPRequiredAdmins }) {
+		// session here, also while the stored settings cannot be read;
+		// tokens are separate credentials and not affected.
+		if auth.MustEnrollTOTP(p, func() bool {
+			required, _ := a.A.Svc.AdminSecondFactorRequired(r.Context())
+			return required
+		}) {
 			problem(w, r, http.StatusForbidden, auth.ErrEnrollTOTP)
 			return
 		}
@@ -350,11 +367,25 @@ type LibraryDTO struct {
 	PrevExpiresAt  *time.Time `json:"previous_state_expires_at,omitempty"`
 	CreatedAt      time.Time  `json:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
+	// RestoreLock is set while the library is locked after a restore by
+	// replacing or a revert (ADR 0031).
+	RestoreLock *RestoreLockDTO `json:"restore_lock,omitempty"`
+}
+
+// RestoreLockDTO names the job that left a library locked after a restore.
+type RestoreLockDTO struct {
+	JobID   string     `json:"job_id"`
+	JobType string     `json:"job_type"`
+	Since   *time.Time `json:"since,omitempty"`
 }
 
 func libDTO(l *core.Library) LibraryDTO {
-	return LibraryDTO{l.ID, l.Slug, l.DisplayName, string(l.State), l.State.Label(), l.DBName, l.OwnerRole, l.ResolveVersion, l.Fingerprint,
-		l.TableCount, l.ConnLimit, l.Notes, l.InitWindowExpiresAt, l.PrevExpiresAt, l.CreatedAt, l.UpdatedAt}
+	d := LibraryDTO{l.ID, l.Slug, l.DisplayName, string(l.State), l.StatusLabel(), l.DBName, l.OwnerRole, l.ResolveVersion, l.Fingerprint,
+		l.TableCount, l.ConnLimit, l.Notes, l.InitWindowExpiresAt, l.PrevExpiresAt, l.CreatedAt, l.UpdatedAt, nil}
+	if l.RestoreLocked() {
+		d.RestoreLock = &RestoreLockDTO{l.RestoreLockJob, l.RestoreLockType, l.RestoreLockAt}
+	}
+	return d
 }
 
 // BackupDTO is the public shape of a backup.
@@ -498,12 +529,21 @@ func (a *API) maintenance(w http.ResponseWriter, r *http.Request, p *auth.Princi
 	var in struct {
 		Enabled           bool `json:"enabled"`
 		TerminateSessions bool `json:"terminate_sessions"`
+		// ProjectsClosed confirms, when a library locked after a restore is
+		// reopened, that every workstation closed its projects (ADR 0031).
+		ProjectsClosed bool `json:"projects_closed"`
 	}
 	if err := decode(r, &in); err != nil {
 		problem(w, r, 400, err)
 		return
 	}
-	n, err := a.A.Svc.SetMaintenance(r.Context(), p.Actor(), r.PathValue("id"), in.Enabled, in.TerminateSessions)
+	var n int
+	var err error
+	if in.Enabled {
+		n, err = a.A.Svc.SetMaintenance(r.Context(), p.Actor(), r.PathValue("id"), true, in.TerminateSessions)
+	} else {
+		err = a.A.Svc.Reopen(r.Context(), p.Actor(), r.PathValue("id"), in.ProjectsClosed)
+	}
 	if err != nil {
 		problem(w, r, statusFor(err), err)
 		return
@@ -561,8 +601,7 @@ func (a *API) sessions(w http.ResponseWriter, r *http.Request, p *auth.Principal
 }
 
 func (a *API) policyGet(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	if _, err := a.A.Svc.Library(r.Context(), r.PathValue("id")); err != nil {
-		problem(w, r, statusFor(err), err)
+	if a.lib(w, r) == nil {
 		return
 	}
 	pol, err := a.A.Svc.Policy(r.Context(), r.PathValue("id"))
@@ -639,18 +678,14 @@ func (a *API) backupCreate(w http.ResponseWriter, r *http.Request, p *auth.Princ
 }
 
 func (a *API) backup(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	b, err := a.A.Svc.Backup(r.Context(), r.PathValue("id"))
-	if err != nil {
-		problem(w, r, statusFor(err), err)
-		return
+	if b := a.backupFor(w, r); b != nil {
+		writeJSON(w, 200, backupDTO(b))
 	}
-	writeJSON(w, 200, backupDTO(b))
 }
 
 func (a *API) backupVerify(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	b, err := a.A.Svc.Backup(r.Context(), r.PathValue("id"))
-	if err != nil {
-		problem(w, r, statusFor(err), err)
+	b := a.backupFor(w, r)
+	if b == nil {
 		return
 	}
 	j, err := a.A.Jobs.Enqueue(r.Context(), core.JobBackupVerify, b.LibraryID, core.VerifyParams{BackupID: b.ID}, p.Actor(),
@@ -700,8 +735,11 @@ func (a *API) restore(w http.ResponseWriter, r *http.Request, p *auth.Principal)
 }
 
 func (a *API) download(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
-	b, err := a.A.Svc.Backup(r.Context(), r.PathValue("id"))
-	if err != nil || b.Status != core.BackupOK {
+	b := a.backupFor(w, r)
+	if b == nil {
+		return
+	}
+	if b.Status != core.BackupOK {
 		problem(w, r, 404, core.ErrBackupNotFound)
 		return
 	}
@@ -761,12 +799,8 @@ func (a *API) job(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 func (a *API) jobLogs(w http.ResponseWriter, r *http.Request, p *auth.Principal) {
 	// An unknown job is not a job without lines.
 	j, err := a.A.Jobs.Get(r.Context(), r.PathValue("id"))
-	if errors.Is(err, jobs.ErrNotFound) {
-		problem(w, r, http.StatusNotFound, err)
-		return
-	}
 	if err != nil {
-		problem(w, r, 500, err)
+		problem(w, r, readStatus(err), err)
 		return
 	}
 	after, _ := strconv.Atoi(r.URL.Query().Get("after"))
@@ -784,7 +818,7 @@ func (a *API) jobCancel(w http.ResponseWriter, r *http.Request, p *auth.Principa
 	ctx := r.Context()
 	j, err := a.A.Jobs.Get(ctx, r.PathValue("id"))
 	if err != nil {
-		problem(w, r, statusFor(err), err)
+		problem(w, r, readStatus(err), err)
 		return
 	}
 	action := auth.Action(a.A.Jobs.Action(j.Type))

@@ -78,8 +78,9 @@ func TestExportFromBackup(t *testing.T) {
 
 // TestExportPreparationStoresThePublicError: a preparation that fails
 // because PostgreSQL stopped stores in its workspace, which every viewer
-// reads (GET /api/v1/backups/{id}/export, the export page), the public text
-// of the failed connection instead of the driver's (docs 08 §5).
+// reads (GET /api/v1/backups/{id}/export, the export page), and returns as
+// the error of its job, the public text of the failed connection with the
+// code of the step instead of the driver's (docs 08 §5).
 func TestExportPreparationStoresThePublicError(t *testing.T) {
 	e := newEnv(t)
 	ctx := e.ctx
@@ -106,9 +107,13 @@ func TestExportPreparationStoresThePublicError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.wait(j, jobs.Failed)
+	g := e.wait(j, jobs.Failed)
+	const shown = "SQS-B093 the temporary database could not be created: the connection to PostgreSQL failed (the cause is in the sqsolve log)"
 	ws, _ := e.svc.BackupExportWorkspace(ctx, b.ID)
-	if ws == nil || ws.State != core.WorkspaceFailed || ws.Error != "the connection to PostgreSQL failed (the cause is in the sqsolve log)" {
+	if ws == nil || ws.State != core.WorkspaceFailed || ws.Error != shown {
 		t.Fatalf("workspace after a preparation that could not reach PostgreSQL: %+v", ws)
+	}
+	if g.ErrorCode != "SQS-B093" || g.ErrorDetail != shown {
+		t.Fatalf("job after a preparation that could not reach PostgreSQL: %s %q", g.ErrorCode, g.ErrorDetail)
 	}
 }

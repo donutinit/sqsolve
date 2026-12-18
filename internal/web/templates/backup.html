@@ -22,6 +22,7 @@
       <dt>Duration</dt><dd>{{dur $b.Duration}}</dd>
       <dt>SHA-256</dt><dd class="mono break small">{{$b.SHA256}}</dd>
       <dt>File</dt><dd class="mono break small">{{$b.FilePath}}</dd>
+      {{if $b.SourceDB}}<dt>Database</dt><dd class="mono break small">{{$b.SourceDB}}</dd>{{end}}
       <dt>PostgreSQL</dt><dd>server {{or $b.PGServerVersion "?"}} · pg_dump {{or $b.PGDumpVersion "?"}}{{if $b.ArchiveVersion}} · format {{$b.ArchiveVersion}}{{end}}{{if $b.Compression}} · {{$b.Compression}}{{end}}</dd>
       <dt>Structure</dt><dd>{{if $b.Fingerprint}}{{$b.TableCount}} tables <span class="mono small break">{{$b.Fingerprint}}</span>{{else}}<span class="muted">no fingerprint</span>{{end}}</dd>
       {{if $b.ResolveVersion}}<dt>Declared Resolve</dt><dd>{{$b.ResolveVersion}}</dd>{{end}}

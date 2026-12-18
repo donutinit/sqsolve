@@ -165,6 +165,10 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	if l.State == core.StateAwaitingInit || l.State == core.StateInitExpired {
 		data["Misnamed"] = s.A.Svc.MisnamedDatabases(ctx, l)
 	}
+	if l.State == core.StateTrashed && tab == "connection" {
+		// Read only: the databases of the library role that stop its purge.
+		data["PurgeBlockers"] = s.A.Svc.PurgeBlockers(ctx, l)
+	}
 	s.render(w, r, "library", l.DisplayName, "libraries", data)
 }
 
@@ -262,7 +266,15 @@ func (s *Server) libraryBackup(w http.ResponseWriter, r *http.Request) {
 func (s *Server) libraryMaintenance(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	on := r.FormValue("on") == "1"
-	n, err := s.A.Svc.SetMaintenance(r.Context(), principalOf(r).Actor(), id, on, r.FormValue("terminate") == "on")
+	var n int
+	var err error
+	if on {
+		n, err = s.A.Svc.SetMaintenance(r.Context(), principalOf(r).Actor(), id, true, r.FormValue("terminate") == "on")
+	} else {
+		// A library locked after a restore needs the confirmation that every
+		// workstation closed its projects (ADR 0031).
+		err = s.A.Svc.Reopen(r.Context(), principalOf(r).Actor(), id, r.FormValue("projects_closed") == "on")
+	}
 	back := "/libraries/" + id
 	if err != nil {
 		s.fail(w, r, back, err)

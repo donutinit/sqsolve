@@ -348,14 +348,16 @@ func (s *Service) runRestoreNew(ctx context.Context, r *jobs.Run) error {
 		if err := s.PG.SecureDatabase(ctx, l.DBName, []string{l.OwnerRole}); err != nil {
 			return err
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', schema_fingerprint = ?, schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
-			m.Schema.Fingerprint, m.Schema.Tables, store.NowT(), store.NowT(), l.ID); err != nil {
+		// Its pg_hba.conf lines are in force before the catalog says it is
+		// active (openAccess, K-19).
+		if err := s.openAccess(ctx, l.ID, func() error {
+			_, err := s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'active', schema_fingerprint = ?, schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
+				m.Schema.Fingerprint, m.Schema.Tables, store.NowT(), store.NowT(), l.ID)
+			return err
+		}); err != nil {
 			return err
 		}
-		if err := s.ensurePolicy(ctx, l.ID); err != nil {
-			return err
-		}
-		return s.SyncHBA(ctx)
+		return s.ensurePolicy(ctx, l.ID)
 	}); err != nil {
 		return rollback(err)
 	}
@@ -489,8 +491,19 @@ func (s *Service) unrecordPrev(ctx context.Context, id string, j swapJournal) {
 // rename and recording the previous state in the catalog before the first.
 // If the second rename fails the original goes back under its name; stuck
 // reports that this failed too and the original is left as j.Prev.
+//
+// A rename that fails without PostgreSQL's answer may have taken effect
+// (K-20): the names tell (renameOutcome). One that took effect counts as
+// done; one that cannot be told stops the swap where it is with an error
+// that wraps jobs.ErrUnsettled, and the caller then undoes nothing: the
+// lock stays and reconciliation at the next start settles the swap from its
+// journal.
 func (s *Service) swap(ctx context.Context, r *jobs.Run, l *Library, j *swapJournal, backupID string) (stuck bool, err error) {
 	c := context.WithoutCancel(ctx)
+	unsettled := func(from, to string, cause error) error {
+		return fmt.Errorf("SQS-R067 could not tell whether %s was renamed to %s (%v); the library stays closed to its workstations and reconciliation at the next start of sqsolve completes or undoes the swap: %w",
+			from, to, cause, jobs.ErrUnsettled)
+	}
 	j.Phase = "rename_live"
 	if err := r.Journal(*j); err != nil {
 		return false, err
@@ -499,24 +512,44 @@ func (s *Service) swap(ctx context.Context, r *jobs.Run, l *Library, j *swapJour
 		return false, err
 	}
 	if err := s.renameDB(ctx, j.Live, j.Prev); err != nil {
-		s.unrecordPrev(c, l.ID, *j)
-		return false, err
+		switch done, known := s.renameOutcome(ctx, j.Live, j.Prev, err); {
+		case !known:
+			return false, unsettled(j.Live, j.Prev, err)
+		case !done:
+			s.unrecordPrev(c, l.ID, *j)
+			return false, err
+		}
+		r.Warnf("The rename of %s to %s returned an error (%v), but it took effect; the swap goes on", j.Live, j.Prev, err)
+	}
+	// putBack puts the original back under its name after the second rename
+	// did not happen.
+	putBack := func(cause error) (bool, error) {
+		err2 := s.PG.RenameDatabase(c, j.Prev, j.Live)
+		if err2 == nil {
+			s.unrecordPrev(c, l.ID, *j)
+			return false, cause
+		}
+		switch done, known := s.renameOutcome(c, j.Prev, j.Live, err2); {
+		case !known:
+			return false, fmt.Errorf("%w; %w", cause, unsettled(j.Prev, j.Live, err2))
+		case done:
+			s.unrecordPrev(c, l.ID, *j)
+			return false, cause
+		}
+		return true, fmt.Errorf("%w; the original could not be put back: %v", cause, err2)
 	}
 	j.Phase = "rename_restored"
 	if err := r.Journal(*j); err != nil {
-		err = fmt.Errorf("SQS-R059 the job journal could not be written, so the backup was not restored: %w", err)
-		if err2 := s.PG.RenameDatabase(c, j.Prev, j.Live); err2 != nil {
-			return true, fmt.Errorf("%w; the original could not be put back: %v", err, err2)
-		}
-		s.unrecordPrev(c, l.ID, *j)
-		return false, err
+		return putBack(fmt.Errorf("SQS-R059 the job journal could not be written, so the backup was not restored: %w", err))
 	}
 	if err := s.renameDB(ctx, j.Restored, j.Live); err != nil {
-		if err2 := s.PG.RenameDatabase(c, j.Prev, j.Live); err2 != nil {
-			return true, fmt.Errorf("%w; the original could not be put back: %v", err, err2)
+		switch done, known := s.renameOutcome(ctx, j.Restored, j.Live, err); {
+		case !known:
+			return false, unsettled(j.Restored, j.Live, err)
+		case !done:
+			return putBack(err)
 		}
-		s.unrecordPrev(c, l.ID, *j)
-		return false, err
+		r.Warnf("The rename of %s to %s returned an error (%v), but it took effect; the swap is done", j.Restored, j.Live, err)
 	}
 	// Both renames are done: the journal of the second one already describes
 	// this state to reconciliation, so a failure to note it is only logged.
@@ -541,15 +574,26 @@ func (s *Service) swapStuck(ctx context.Context, r *jobs.Run, l *Library, prev s
 	return err
 }
 
-// reopenFailed reports a swap that completed but whose reopening failed. The
-// catalog already has the library in its usable state with the previous state
-// recorded; the access is applied again by reconciliation at the next start
-// and every time maintenance is turned on or off.
-func (s *Service) reopenFailed(ctx context.Context, r *jobs.Run, l *Library, cause error) error {
-	err := fmt.Errorf("SQS-R054 the databases were swapped but reopening the library failed: %w. The restored data is in place; reconciliation at the next start, or turning maintenance on and off, applies the access again", cause)
+// swapUnsettled reports a swap whose renames cannot be told apart (K-20): the
+// library stays restoring and closed, every database is kept, and
+// reconciliation at the next start settles the swap from its journal.
+func (s *Service) swapUnsettled(ctx context.Context, r *jobs.Run, l *Library, err error) error {
 	s.Events.Emit(context.WithoutCancel(ctx), events.Event{Type: events.RestoreFailed, Severity: events.Critical, LibraryID: l.ID, JobID: r.Job.ID,
 		Message: fmt.Sprintf("%q: %s", l.DisplayName, shortErr(err))})
 	return err
+}
+
+// reopenFailed reports a swap that completed but whose lock after it
+// (lockAfterSwap) failed in part. The roles stayed NOLOGIN since the lock of
+// the swap. The job is left to reconciliation (jobs.ErrUnsettled): the next
+// start completes the lock from the journal of the swap instead of giving a
+// library left "restoring" its earlier state, which would open it to a
+// Resolve that kept a project open (ADR 0031).
+func (s *Service) reopenFailed(ctx context.Context, r *jobs.Run, l *Library, cause error) error {
+	err := fmt.Errorf("SQS-R054 the databases were swapped but locking the library after the swap failed: %w. The restored data is in place and the library stays closed to its workstations; reconciliation at the next start of sqsolve completes the lock", cause)
+	s.Events.Emit(context.WithoutCancel(ctx), events.Event{Type: events.RestoreFailed, Severity: events.Critical, LibraryID: l.ID, JobID: r.Job.ID,
+		Message: fmt.Sprintf("%q: %s", l.DisplayName, shortErr(err))})
+	return fmt.Errorf("%w. %w", err, jobs.ErrUnsettled)
 }
 
 func (s *Service) runRestoreReplace(ctx context.Context, r *jobs.Run) error {
@@ -675,10 +719,7 @@ func (s *Service) runRestoreReplace(ctx context.Context, r *jobs.Run) error {
 		}
 		s.setState(ctx, l.ID, StateRestoring)
 		blocked = true
-		if err := s.PG.SetAllowConnections(ctx, l.DBName, false); err != nil {
-			return err
-		}
-		return s.closeSessions(ctx, r, l.DBName)
+		return s.lockForSwap(ctx, r, l)
 	}); err != nil {
 		return cleanup(err)
 	}
@@ -693,11 +734,14 @@ func (s *Service) runRestoreReplace(ctx context.Context, r *jobs.Run) error {
 		s.PG.DropDatabase(context.WithoutCancel(ctx), restoreDB)
 		return s.swapStuck(ctx, r, l, prev, err)
 	}
+	if errors.Is(err, jobs.ErrUnsettled) {
+		return s.swapUnsettled(ctx, r, l, err)
+	}
 	if err != nil {
 		return cleanup(err)
 	}
-	if err := r.Step("reopen", func() error {
-		return s.reopenAfterSwap(ctx, l, prev, pre.ID, stateBefore, m.Schema.Fingerprint, m.Schema.Tables)
+	if err := r.Step("lock_after_swap", func() error {
+		return s.lockAfterSwap(ctx, l, prev, pre.ID, r.Job, m.Schema.Fingerprint, m.Schema.Tables)
 	}); err != nil {
 		return s.reopenFailed(ctx, r, l, err)
 	}
@@ -706,7 +750,7 @@ func (s *Service) runRestoreReplace(ctx context.Context, r *jobs.Run) error {
 	s.dropSupersededPrev(ctx, r, l, prev)
 	s.backupPrevState(ctx, r, l, prev)
 	s.Events.Emit(ctx, events.Event{Type: events.RestoreSucceeded, LibraryID: l.ID, JobID: r.Job.ID,
-		Message: fmt.Sprintf("Replaced %q with the backup from %s. The previous state is kept for %d days so you can revert", l.DisplayName,
+		Message: fmt.Sprintf("Replaced %q with the backup from %s. It stays locked to workstations until an administrator reopens it after every workstation closed its projects. The previous state is kept for %d days so you can revert", l.DisplayName,
 			b.StartedAt.In(s.Cfg.Location).Format("2006-01-02 15:04"), s.Settings(ctx).PrevDays)})
 	return nil
 }
@@ -742,30 +786,60 @@ func (s *Service) backupPrevState(ctx context.Context, r *jobs.Run, l *Library, 
 	r.Infof("Backed up the previous state %s (%s)", prev, HumanBytes(b.SizeBytes))
 }
 
-// reopenAfterSwap gives the library its access back after a swap (ADR 0024:
-// one in maintenance stays closed to its roles) and records the previous
-// state; prev is empty when nothing was swapped out. Every part is applied
-// even if one fails, and the catalog always leaves "restoring".
-func (s *Service) reopenAfterSwap(ctx context.Context, l *Library, prev, preBackupID string, stateBefore State, fp string, tables int) error {
-	st := StateActive
-	if stateBefore == StateMaintenance {
-		st = StateMaintenance
+// lockForSwap is the part of the lock of a swap that closes the library to
+// its workstations: its roles become NOLOGIN first, so a Resolve that loses
+// its session cannot log in again, neither to the database that is about to
+// be renamed nor to the one that takes its name (ADR 0031); then the database
+// stops accepting connections and its sessions are ended. The compensation
+// of a swap that does not happen gives the roles back what the state of the
+// library promises (applyAccess).
+func (s *Service) lockForSwap(ctx context.Context, r *jobs.Run, l *Library) error {
+	roles, err := s.activeRoles(ctx, l.ID)
+	if err != nil {
+		return err
 	}
+	_, err = s.PG.SetRolesLogin(ctx, roles, false)
+	if ferr := fault("swap.lock_roles"); ferr != nil {
+		err = ferr
+	}
+	if err != nil {
+		return fmt.Errorf("SQS-R063 the roles of %s could not be set NOLOGIN, so nothing was swapped: %w", l.Slug, err)
+	}
+	if err := s.PG.SetAllowConnections(ctx, l.DBName, false); err != nil {
+		return err
+	}
+	return s.closeSessions(ctx, r, l.DBName)
+}
+
+// lockAfterSwap leaves the library locked after a swap (ADR 0031): in
+// maintenance, its roles NOLOGIN and its database open only to sqsolve, with
+// the job that swapped it recorded, so a Resolve that kept a project open
+// cannot reconnect and save its old changes into the restored data. Only
+// ReopenAfterRestore, once an administrator confirms that every workstation
+// closed its projects, gives the roles their login back. It also closes the
+// previous state and records it; prev is empty when nothing was swapped out.
+// Every part is applied even if one fails, and the catalog always leaves
+// "restoring".
+func (s *Service) lockAfterSwap(ctx context.Context, l *Library, prev, preBackupID string, job *jobs.Job, fp string, tables int) error {
 	var errs []error
+	if err := fault("swap.lock_after"); err != nil {
+		errs = append(errs, err)
+	}
 	if prev != "" {
 		errs = append(errs, s.PG.SetAllowConnections(ctx, prev, false))
 	}
-	_, err := s.applyAccess(ctx, l, st)
+	_, err := s.applyAccess(ctx, l, StateMaintenance)
 	errs = append(errs, err)
+	now := store.NowT()
 	if prev != "" {
 		exp := s.now().Add(time.Duration(s.Settings(ctx).PrevDays) * 24 * time.Hour)
-		_, err = s.DB.ExecContext(ctx, `UPDATE libraries SET state = ?, prev_db_name = ?, prev_expires_at = ?, prev_backup_id = ?, schema_fingerprint = ?,
-			schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
-			string(st), prev, store.T(exp), preBackupID, fp, tables, store.NowT(), store.NowT(), l.ID)
+		_, err = s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'maintenance', restore_lock_job = ?, restore_lock_type = ?, restore_lock_at = ?,
+			prev_db_name = ?, prev_expires_at = ?, prev_backup_id = ?, schema_fingerprint = ?, schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
+			job.ID, job.Type, now, prev, store.T(exp), preBackupID, fp, tables, now, now, l.ID)
 	} else {
-		_, err = s.DB.ExecContext(ctx, `UPDATE libraries SET state = ?, prev_db_name = '', prev_expires_at = NULL, prev_backup_id = '', schema_fingerprint = ?,
-			schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
-			string(st), fp, tables, store.NowT(), store.NowT(), l.ID)
+		_, err = s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'maintenance', restore_lock_job = ?, restore_lock_type = ?, restore_lock_at = ?,
+			prev_db_name = '', prev_expires_at = NULL, prev_backup_id = '', schema_fingerprint = ?, schema_table_count = ?, fingerprint_checked_at = ?, updated_at = ? WHERE id = ?`,
+			job.ID, job.Type, now, fp, tables, now, now, l.ID)
 	}
 	errs = append(errs, err)
 	return errors.Join(errs...)
@@ -848,10 +922,7 @@ func (s *Service) runRevert(ctx context.Context, r *jobs.Run) error {
 			return fmt.Errorf("SQS-R057 the job journal could not be written, so nothing was locked: %w", err)
 		}
 		s.setState(ctx, l.ID, StateRestoring)
-		if err := s.PG.SetAllowConnections(ctx, l.DBName, false); err != nil {
-			return err
-		}
-		return s.closeSessions(ctx, r, l.DBName)
+		return s.lockForSwap(ctx, r, l)
 	}); err != nil {
 		return compensate(err)
 	}
@@ -864,16 +935,19 @@ func (s *Service) runRevert(ctx context.Context, r *jobs.Run) error {
 	if stuck {
 		return s.swapStuck(ctx, r, l, newPrev, err)
 	}
+	if errors.Is(err, jobs.ErrUnsettled) {
+		return s.swapUnsettled(ctx, r, l, err)
+	}
 	if err != nil {
 		return compensate(err)
 	}
 	fp := s.fingerprintOf(ctx, l.DBName)
-	if err := r.Step("reopen", func() error { return s.reopenAfterSwap(ctx, l, newPrev, pre.ID, stateBefore, fp.Hash, fp.Tables) }); err != nil {
+	if err := r.Step("lock_after_swap", func() error { return s.lockAfterSwap(ctx, l, newPrev, pre.ID, r.Job, fp.Hash, fp.Tables) }); err != nil {
 		return s.reopenFailed(ctx, r, l, err)
 	}
 	s.backupPrevState(ctx, r, l, newPrev)
 	s.Events.Emit(ctx, events.Event{Type: events.RestoreReverted, LibraryID: l.ID, JobID: r.Job.ID,
-		Message: fmt.Sprintf("Reverted %q to the state before the last restore", l.DisplayName)})
+		Message: fmt.Sprintf("Reverted %q to the state before the last restore. It stays locked to workstations until an administrator reopens it after every workstation closed its projects", l.DisplayName)})
 	return nil
 }
 
@@ -891,8 +965,8 @@ func (s *Service) revertMissing(ctx context.Context, r *jobs.Run, l *Library) er
 		return err
 	}
 	fp := s.fingerprintOf(ctx, l.DBName)
-	if err := r.Step("reopen", func() error {
-		if err := s.reopenAfterSwap(ctx, l, "", "", StateActive, fp.Hash, fp.Tables); err != nil {
+	if err := r.Step("lock_after_swap", func() error {
+		if err := s.lockAfterSwap(ctx, l, "", "", r.Job, fp.Hash, fp.Tables); err != nil {
 			return err
 		}
 		if err := s.ensurePolicy(ctx, l.ID); err != nil {
@@ -903,7 +977,7 @@ func (s *Service) revertMissing(ctx context.Context, r *jobs.Run, l *Library) er
 		return s.reopenFailed(ctx, r, l, err)
 	}
 	s.Events.Emit(ctx, events.Event{Type: events.RestoreReverted, LibraryID: l.ID, JobID: r.Job.ID,
-		Message: fmt.Sprintf("Put the previous state %s of %q back under its name", prev, l.DisplayName)})
+		Message: fmt.Sprintf("Put the previous state %s of %q back under its name. It stays locked to workstations until an administrator reopens it after every workstation closed its projects", prev, l.DisplayName)})
 	return nil
 }
 
@@ -1355,23 +1429,28 @@ func (s *Service) runRecreate(ctx context.Context, r *jobs.Run) error {
 			}
 			gone = err == nil && db == nil
 		}
-		err := s.DB.Tx(ctx, func(tx *sql.Tx) error {
-			if gone {
-				if _, err := tx.ExecContext(ctx, `UPDATE libraries SET prev_db_name = '', prev_expires_at = NULL, prev_backup_id = '' WHERE id = ?`, l.ID); err != nil {
-					return err
+		// Its pg_hba.conf lines are in force before the catalog says it is
+		// active (openAccess, K-19).
+		err := s.openAccess(ctx, l.ID, func() error {
+			return s.DB.Tx(ctx, func(tx *sql.Tx) error {
+				if gone {
+					if _, err := tx.ExecContext(ctx, `UPDATE libraries SET prev_db_name = '', prev_expires_at = NULL, prev_backup_id = '' WHERE id = ?`, l.ID); err != nil {
+						return err
+					}
 				}
-			}
-			_, err := tx.ExecContext(ctx, `UPDATE libraries SET state = 'active', schema_fingerprint = ?, schema_table_count = ?, updated_at = ? WHERE id = ?`,
-				m.Schema.Fingerprint, m.Schema.Tables, store.NowT(), l.ID)
-			return err
+				// A library that was locked after a restore stays locked
+				// (ADR 0031); applyAccess above gave it the access of
+				// maintenance.
+				_, err := tx.ExecContext(ctx, `UPDATE libraries SET state = CASE WHEN restore_lock_job <> '' THEN 'maintenance' ELSE 'active' END,
+					schema_fingerprint = ?, schema_table_count = ?, updated_at = ? WHERE id = ?`,
+					m.Schema.Fingerprint, m.Schema.Tables, store.NowT(), l.ID)
+				return err
+			})
 		})
 		if err != nil {
 			return err
 		}
-		if err := s.ensurePolicy(ctx, l.ID); err != nil {
-			return err
-		}
-		return s.SyncHBA(ctx)
+		return s.ensurePolicy(ctx, l.ID)
 	}); err != nil {
 		return fmt.Errorf("SQS-R060 the database was restored, but the library could not be activated: %w. %w", err, jobs.ErrUnsettled)
 	}

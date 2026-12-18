@@ -454,7 +454,7 @@ func libraryCmd(args []string) error {
 		if b, _ := a.Svc.LatestVerified(ctx, l.ID); b != nil {
 			last = b.StartedAt.In(a.Cfg.Location).Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", l.Slug, l.DisplayName, l.State.Label(), last)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", l.Slug, l.DisplayName, l.StatusLabel(), last)
 	}
 	return tw.Flush()
 }
@@ -547,6 +547,9 @@ func restoreCmd(args []string) error {
 	defer done()
 	id := args[0]
 	var j *jobs.Job
+	// A replacement that joins the job already queued or running (ADR 0029,
+	// ADR 0032) was created before this request.
+	before := time.Now().Truncate(time.Microsecond)
 	if slug := flagValue(args, "--new"); slug != "" {
 		name := flagValue(args, "--name")
 		if name == "" {
@@ -561,11 +564,26 @@ func restoreCmd(args []string) error {
 	if err != nil {
 		return err
 	}
+	fmt.Print(restoreNote(j, before))
 	if hasFlag(args, "--wait") {
 		return waitJob(ctx, a, j)
 	}
-	fmt.Printf("Job %s queued.\n", j.ID)
 	return nil
+}
+
+// restoreNote is what `sqsolve restore` prints for the job it got: one it
+// queued, or the same replacement already queued or running, created before
+// the request (before) and joined (ADR 0029, ADR 0032). A replacement says
+// that the library stays locked after it (ADR 0031).
+func restoreNote(j *jobs.Job, before time.Time) string {
+	note := fmt.Sprintf("Job %s queued.\n", j.ID)
+	if j.CreatedAt.Before(before) {
+		note = fmt.Sprintf("The same replacement is already %s as job %s; this request joined it and queued nothing.\n", strings.ToLower(j.State.Label()), j.ID)
+	}
+	if j.Type == core.JobRestoreReplace {
+		note += "When it succeeds the library stays locked: reopen it in the panel (Danger zone) or the API once every workstation closed its projects.\n"
+	}
+	return note
 }
 
 func catalogCmd(args []string) error {

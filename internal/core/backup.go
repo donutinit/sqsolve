@@ -153,7 +153,7 @@ func (s *Service) Backup(ctx context.Context, id string) (*Backup, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrBackupNotFound
 	}
-	return b, err
+	return b, store.ReadError(err)
 }
 
 // BackupFilter filters the catalog.
@@ -192,18 +192,18 @@ func (s *Service) Backups(ctx context.Context, f BackupFilter) ([]*Backup, error
 	}
 	rows, err := s.DB.QueryContext(ctx, q, args...)
 	if err != nil {
-		return nil, err
+		return nil, store.ReadError(err)
 	}
 	defer rows.Close()
 	var out []*Backup
 	for rows.Next() {
 		b, err := scanBackup(rows)
 		if err != nil {
-			return nil, err
+			return nil, store.ReadError(err)
 		}
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	return out, store.ReadError(rows.Err())
 }
 
 // LatestVerified returns the newest usable verified backup of a library.

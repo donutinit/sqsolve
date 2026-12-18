@@ -128,7 +128,7 @@ action needed to start, cancel or retry it. The CLI runs inside the container an
 "console" actor of the audit log without a permission check: whoever reaches the console already
 controls the server.
 
-Code layout in 1.2.6 (`cmd/` and `internal/`, one Go module):
+Code layout in 1.3.0 (`cmd/` and `internal/`, one Go module):
 
 ```
 cmd/sqsolve/main.go   subcommands: serve, init, doctor, healthcheck, admin, library, backup, restore, catalog, audit, version; slog with redaction
@@ -174,6 +174,9 @@ backup manifest; `deploy/compose.yaml` is the reference Compose file.
 - Lock per library: two jobs that write to the same library (restore, delete, maintenance)
   never run at the same time. A backup and a verification of the same library can coexist with
   other read-only ones.
+- The server writes a heartbeat on each job it runs (every 10 s). A console process, which runs
+  no jobs, counts a running job as holding its unique identity only while that heartbeat is
+  fresh (ADR 0032).
 - Jobs receive a `context.Context`; cancelling closes the context and `execx` sends SIGTERM to
   the process group of the child it launched and SIGKILL to that whole group once the child
   exits or after 10 s, always before reaping the child, so the group id cannot name anyone
@@ -236,9 +239,14 @@ sequenceDiagram
 ### 6.3 Restore by swap
 
 State diagram and steps in `11-backups-and-automation.md` §7. Summary: restore into
-`<slug>__restore_<id>`, verify against the manifest, lock and disconnect the active one, rename
-the active one to `<slug>__prev_<timestamp>`, rename the restored one to `<slug>`, reopen. Each
-step is recorded before it runs so that it can be completed or reverted after a power cut.
+`<slug>__restore_<id>`, verify against the manifest, lock the active one (library roles
+`NOLOGIN`, database closed, sessions ended), rename the active one to `<slug>__prev_<timestamp>`,
+rename the restored one to `<slug>`, and leave the library locked after the restore
+(`maintenance`, roles `NOLOGIN`) until an administrator reopens it, confirming that every
+workstation closed its projects (ADR 0031). A revert does the same in the other direction. Each
+step is recorded before it runs so that it can be completed or reverted after a power cut; a
+rename whose answer is lost is looked up by name and, when the names cannot tell, left to
+reconciliation.
 
 ### 6.4 Startup and recovery
 
@@ -249,7 +257,8 @@ step is recorded before it runs so that it can be completed or reverted after a 
 4. Reconcile: running jobs become "interrupted"; delete orphaned `.partial` files (only on this
    installation's backups volume); drop
    `sqsolve_verify_*`, `sqsolve_export_*` and `__restore_*` databases without a live job; complete or revert
-   half-done swaps and finish half-done moves to and from the trash according to their journal;
+   half-done swaps (a completed swap leaves the library locked after the restore, ADR 0031) and
+   finish half-done moves to and from the trash according to their journal;
    remove `CREATEDB` from expired windows;
    regenerate `pg_hba.conf` from the catalog and reload. A journal that cannot be settled
    stays pending and is tried again at every start; until then its library is left as it is and

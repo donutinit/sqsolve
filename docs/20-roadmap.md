@@ -18,6 +18,7 @@ release is in `CHANGELOG.md` and the known issues of the current release are in 
 | 1.2.4 | 2026-11-13 | Fixes for the known issues of 1.2.3 and from the repository audit of 2026-11-12 |
 | 1.2.5 | 2026-11-13 | The rebuilt PostgreSQL 18.6 image (base of the sqsolve image and of the compose file) |
 | 1.2.6 | 2026-12-17 | Maintenance confirmation and restore guidance for Resolve Studio 21.2.2, PostgreSQL 18.7 and Go 1.27.5 security fixes |
+| 1.3.0 | To be confirmed | Stabilization before maintenance: the lock after a replace or revert (ADR 0031), the console sees running jobs (ADR 0032), and fixes for the known issues of 1.2.6 (`acceptance/1.3.0.md`) |
 
 ## 2. Next
 
@@ -25,25 +26,21 @@ In order of priority:
 
 1. **Off-site copy with restic (RF-RES-13, CU-28).** Schedule `backup`, `forget --prune` and
    `check`, and recover from the remote. The `restic` binary is already approved in `06-stack.md`.
-2. **Lock after a replacement.** PoC-09 and the 1.2.2 acceptance showed that a Resolve with the
-   project open reconnects after a replace or revert and saves its pending changes into the
-   restored library (`19-risks.md` T-05). Rotate the password during the replacement, or keep the
-   library in maintenance until an administrator releases it.
-3. **Migration from another server (RF-ACT-06, CU-30).** List PostgreSQL 15 libraries, dump them
+2. **Migration from another server (RF-ACT-06, CU-30).** List PostgreSQL 15 libraries, dump them
    with the matching client version, import with L2 verification and create their roles.
-4. **The Resolve validation that is missing** (`14-compatibility.md` §2.1). The 21.2.2 run covered
+3. **The Resolve validation that is missing** (`14-compatibility.md` §2.1). The 21.2.2 run covered
    member login and editing. Check object ownership before work starts on the collaborator portal.
-5. **Local templates (RF-BIB-02, E2).** Create libraries without going through Resolve, as the
+4. **Local templates (RF-BIB-02, E2).** Create libraries without going through Resolve, as the
    supported replacement for the discarded empty-database strategy.
-6. **Collaborator portal (RF-ACC-08, RF-USR-05)**, limited to the libraries granted to each
+5. **Collaborator portal (RF-ACC-08, RF-USR-05)**, limited to the libraries granted to each
    collaborator.
-7. **The compatibility matrix in the panel (RF-ACT-04).**
-8. **Long term:** adopt an existing database (RF-BIB-10), isolated hooks (RF-TAR-08), Prometheus
+6. **The compatibility matrix in the panel (RF-ACT-04).**
+7. **Long term:** adopt an existing database (RF-BIB-10), isolated hooks (RF-TAR-08), Prometheus
    metrics (RF-OBS-06), capacity of the media volumes, `sqsolve-check` for workstations,
    `.resolvedbkey` access keys (RF-ACC-07), schedulable maintenance, PITR (RF-RES-16), OIDC,
    WebAuthn, the PostgreSQL major-version wizard (RF-ACT-05) and an external server mode.
 
-The non-functional requirements that 1.2.6 does not meet or has no evidence for are marked in
+The non-functional requirements that 1.3.0 does not meet or has no evidence for are marked in
 `04-requirements.md` §2.
 
 ## 3. Priorities

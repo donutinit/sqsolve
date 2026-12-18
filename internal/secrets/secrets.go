@@ -101,13 +101,25 @@ func ReadFile(path string) (String, error) { return readSecret(path, 0o600) }
 // only its owner may write it.
 func ReadGroupFile(path string) (String, error) { return readSecret(path, 0o640) }
 
-func readSecret(path string, most os.FileMode) (String, error) {
+// CheckFile applies the rule of ReadFile to a private secret that is read by
+// other means, such as the key of the panel certificate: only its owner may
+// read it (0400, or 0600 at most).
+func CheckFile(path string) error { return checkMode(path, 0o600) }
+
+func checkMode(path string, most os.FileMode) error {
 	st, err := os.Stat(path)
 	if err != nil {
-		return String{}, err
+		return err
 	}
 	if p := st.Mode().Perm(); p&^most != 0 {
-		return String{}, fmt.Errorf("%w: %s has mode %o and may have at most %o", ErrPermissions, path, p, most)
+		return fmt.Errorf("%w: %s has mode %o and may have at most %o", ErrPermissions, path, p, most)
+	}
+	return nil
+}
+
+func readSecret(path string, most os.FileMode) (String, error) {
+	if err := checkMode(path, most); err != nil {
+		return String{}, err
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {

@@ -225,9 +225,25 @@ download whose entry cannot be written is not served (ADR 0026).
 
 When `SQS-E005` comes from a failed connection to PostgreSQL, the detail ends in "the connection
 to PostgreSQL failed (the cause is in the sqsolve log)"; the driver's text goes to the process
-log and is shown only to whoever has the `diagnostics` permission (`08-security.md` §5). A
-preparation that fails because the connection to PostgreSQL failed stores that public text as
-the error of its workspace, which the page and `GET /backups/{id}/export` show to every reader.
+log and is shown only to whoever has the `diagnostics` permission (`08-security.md` §5).
+
+A preparation of an export from a backup that fails stores the error of its workspace, which the
+page and `GET /backups/{id}/export` show to every reader, and ends its job with the same text
+(its page, `GET /jobs/{id}` and the `job.failed` event): a short error with its code, never the
+output of `pg_restore`, the name of the temporary database or the socket path.
+
+| Code | Meaning |
+|---|---|
+| `SQS-B092` | `pg_restore` could not restore the backup into the temporary database; the message gives its exit code |
+| `SQS-B093` | The temporary database could not be created; the message ends in the public text of a failed connection or in the SQLSTATE of PostgreSQL's refusal |
+| `SQS-B094` | The preparation was cancelled (while queued or while running) or sqsolve stopped before it finished |
+| `SQS-B095` | The workspace failed under an earlier version, which stored the whole error; it is not shown. Prepare the export again |
+
+The checks before the restore keep their own codes and texts (`SQS-B021`, `SQS-B022`, the level
+1 verification `SQS-B020` and `SQS-B070`). The whole cause, with the output of `pg_restore`,
+goes to the process log in a `WARN` line `backup export: the preparation failed` with
+`workspace`, `job` and `backup` (`13-observability.md` §1). It is not written to the job log:
+job pages and `GET /jobs/{id}/logs` are open to every role.
 
 ## 9. Limits and risks
 

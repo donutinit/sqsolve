@@ -1,7 +1,7 @@
 # 19. Risks
 
 Probability (P) and impact (I): H high, M medium, L low. Reviewed with each release; this review
-is for 1.2.6 (2026-12-17).
+is for 1.3.0 (2026-12-17).
 
 ## 1. Technical and compatibility
 
@@ -11,7 +11,7 @@ is for 1.2.6 (2026-12-17).
 | T-02 | Resolve requires superuser or being the database owner | M | M | Strategy E1, confirmed in PoC-01 with 21.1.1 (owner = library role, renames with superuser over the socket) | PoC-01 |
 | T-03 | Resolve 20.3.x fails with PostgreSQL 18 | M | M | None in place: sqsolve ships PostgreSQL 18 only and 20.3.x has not been tested (PoC-02 not run for it) | PoC-02 |
 | T-04 | The `.resolvedbkey` format is closed or changes | H | L | sqsolve does not generate access keys; the panel gives the connection values to type in Resolve | PoC-05 |
-| T-05 | With a project left open, Resolve reconnects after a replace or revert and saves its pending changes into the restored library | M | H | Seen in PoC-09 and on screen in the 1.2.2 acceptance; the replace and revert pages always ask to close the project in Resolve on every workstation first; "as new" mode by default; the lock after a replacement is on the roadmap (`20-roadmap.md`) | PoC-09, `acceptance/1.2.2.md` |
+| T-05 | With a project left open, Resolve reconnects after a replace or revert and saves its pending changes into the restored library | M | H | Seen in PoC-09 and on screen in the 1.2.2 acceptance. Since 1.3.0 (ADR 0031) the roles of the library are `NOLOGIN` from the lock of the swap on and the library stays locked after the replace or revert until an administrator reopens it, confirming that every workstation closed its projects or quit Resolve; the lock survives restarts and failures. The confirmation is the administrator's word: a workstation that keeps the project open through the reopening can still save its old edits, so the replace and revert pages still ask to close the project on every workstation first; "as new" mode by default. In the 1.3.0 acceptance (Resolve Studio 21.2.2, macOS and Linux) the lock refused every save during the lock, and a workstation that kept its project open without saving wrote its old edits after a reopening confirmed without asking it | PoC-09, `acceptance/1.2.2.md`, `acceptance/1.3.0.md` |
 | T-06 | Libraries restored from the same backup get mixed up in Resolve (repeated internal identifiers) | L | M | The 21.2.2 run checked that a project added to the copy stayed out of the original | PoC-04 |
 | T-07 | `pg_dump` blocks Resolve during schema changes | L | M | `--lock-wait-timeout`; scheduling outside working hours. The measurement of PoC-10 was not run | `log_lock_waits` |
 | T-08 | Docker hides the source IP and network rules are useless | M | M | PoC-08: on the LAN the workstation's IP is visible with Docker on TrueNAS; through TrueNAS's Tailscale app every connection arrives from the container's address (README, "Network rules"). Other VPNs untested | PoC-08 |
@@ -61,18 +61,11 @@ and report success. Restore copies with sqsolve.
 
 ## 5. Known issues
 
-Behavior of 1.2.6 that is known to be wrong or weaker than it should be. None of them affects the
+Behavior of 1.3.0 that is known to be wrong or weaker than it should be. None of them affects the
 safety of backups, restores or recovery. Other documents cite them by ID.
 
-| ID | Behavior in 1.2.6 | Effect |
+| ID | Behavior in 1.3.0 | Effect |
 |---|---|---|
-| K-03 | From the console, a `sqsolve restore --replace` repeated while the server is already running the same replacement queues a second job: a console process does not see the jobs the server is running (ADR 0028, ADR 0029). Repeated while the first is still queued, and always in the panel and the API, the request returns the same job | The second replacement runs after the first and replaces its result |
-| K-12 | The purge of a library in the trash stops with `SQS-L046` at every pass and at every start while the library role owns a database that the purge does not drop: a `__trash` or `__prev` database that an interrupted `DROP DATABASE` left invalid, or an orphan `__prev` of a library in the trash. sqsolve never drops such a database on its own (`07-libraries-and-postgresql.md` §10) | A failed purge job each day, with its audit entries, until an administrator drops the database by hand |
-| K-13 | When the stored settings cannot be read, sqsolve uses the factory settings for that request and does not report it: for example the second factor is not required of administrators. The rewrite of `pg_hba.conf` is the exception: it stops with `SQS-P044` and changes nothing | While the read fails, an administrator without a second factor is not sent to enroll, and Settings, General shows the factory values: saving it then stores them |
-| K-14 | The automatic expiry of a previous state, the sweep of orphan `__prev` databases and the backups that retention deletes have no audit entry; they leave a line in the job log, and retention a `backup.expired` event with the count | These deletions are not in the audit log; the events are kept 180 days |
-| K-15 | Some API routes still answer `422`, not `500`, when the catalog cannot be read (`10-api.md` §1 lists the routes that answer `500`), and `POST /libraries/{id}/connection/reveal` answers `422` with `SQS-L030` for a library that does not exist | On those routes a client cannot tell a failure of sqsolve from a refused request |
-| K-16 | The job page offers Cancel only for the job types that can be cancelled while they run, so a queued restore by replacing, revert, recreate or library job has no Cancel button, although a queued job of any type can be cancelled (`POST /jobs/{id}/cancel`) | Such a job cannot be cancelled from the panel while it waits |
-| K-17 | The mode of the panel TLS key (`app/tls/panel.key`) is set to 0600 when sqsolve writes it and is never read back | A volume that does not keep the mode is not caught for this file |
-| K-18 | A failed preparation of an export from a backup stores the output of `pg_restore` whole, and the export page of that backup shows it to every reader | Internal names (the temporary database, the PostgreSQL socket path) can be shown; no secret is |
-| K-19 | The API shows a new library as `awaiting_init` (or `active` with the empty-database strategy) one step before its creation job has put its `pg_hba.conf` lines in force; the panel shows "Preparing the library" until the job ends | A client that connects on the state alone, without waiting for the creation job, can be refused once (`10-api.md` §2) |
-| K-20 | When PostgreSQL applies the rename of a database to its trash name but the answer is lost (the connection breaks), the delete job undoes its lock and fails as if nothing was renamed, and it is not left to reconciliation | At the next start the library is reported missing while its data is under a `__trash_` name that the catalog does not record; the final backup taken before the rename is intact |
+| K-21 | The error and the log of a backup, import, verification or restore job can carry the output of `pg_dump` or `pg_restore` (database and role names, the socket path), and every role can read job pages and `GET /api/v1/jobs/{id}/logs` (`08-security.md` §5). The export from a backup stores a short coded error since 1.3.0 (`SQS-B092` to `SQS-B095`) | Internal names can be shown to a viewer; no secret is |
+| K-22 | When reconciliation at a start adopts the database of a `missing` library that is on the server again, it records the library `active` before the rewrite of `pg_hba.conf` at the end of that start (creation, restore as new, recreate, recovery from the trash and the initialization window wait for the lines since 1.3.0) | A workstation that connects in that moment of the start is refused once |
+| K-23 | A stored settings value that does not decode can only be replaced by putting back a copy of the catalog (the daily `_system` copy or the one taken before an upgrade); the dates and policies recorded while the settings could not be read (3650 days, the largest retention) stay after the read works again (`08-security.md` §4) | Later catalog changes are lost with the copy; a library trashed, replaced or activated meanwhile keeps the longer dates until an administrator changes them |

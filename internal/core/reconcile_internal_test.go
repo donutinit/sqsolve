@@ -77,7 +77,7 @@ func TestReconcileSwapWaitsWhenTheCheckFails(t *testing.T) {
 	var notes []string
 	note := func(format string, args ...any) { notes = append(notes, fmt.Sprintf(format, args...)) }
 	j := swapJournal{Live: "lib", Prev: "lib__prev_202610200000", Restored: "lib__restore_x", Phase: "rename_restored", State: "active"}
-	if s.reconcileSwap(ctx, l, j, note) {
+	if s.reconcileSwap(ctx, l, j, &jobs.Job{ID: "J1", Type: JobRestoreReplace}, note) {
 		t.Fatal("a swap that could not be checked was settled")
 	}
 	if all := strings.Join(notes, "\n"); all != "lib: could not check the databases of the swap (SQS-P001 PostgreSQL is not available); nothing was changed" {
@@ -209,20 +209,25 @@ func TestReconcileUntrashWaitsWhenTheCheckFails(t *testing.T) {
 	}
 }
 
-// The check a purge runs before its first drop reports a lookup that fails
-// as such, never as another database of the role (SQS-L046).
+// The check a purge runs before its first drop, which the purge of expired
+// items also runs before it queues one, reports a lookup that fails as such,
+// never as another database of the role (SQS-L046) nor as a role that owns
+// nothing; the page of the library then shows no blocker.
 func TestPurgeCheckReportsAFailedLookup(t *testing.T) {
 	s, l := catalogOnly(t)
 	ctx := context.Background()
-	var owned *ownedError
-	err := s.checkOwned(ctx, l)
-	if err == nil || errors.As(err, &owned) || err.Error() != "could not check the previous-state database lib__prev_202610190000: SQS-P001 PostgreSQL is not available" {
-		t.Fatalf("previous state: %v", err)
-	}
-	s.DB.ExecContext(ctx, `UPDATE libraries SET prev_db_name = '' WHERE id = ?`, l.ID)
-	l, _ = s.Library(ctx, l.ID)
-	err = s.checkOwned(ctx, l)
-	if err == nil || errors.As(err, &owned) || err.Error() != "could not list the databases of lib: SQS-P001 PostgreSQL is not available" {
-		t.Fatalf("databases of the role: %v", err)
+	s.DB.ExecContext(ctx, `UPDATE libraries SET state = 'trashed' WHERE id = ?`, l.ID)
+	for _, prev := range []string{"lib__prev_202610190000", ""} {
+		s.DB.ExecContext(ctx, `UPDATE libraries SET prev_db_name = ? WHERE id = ?`, prev, l.ID)
+		l, _ = s.Library(ctx, l.ID)
+		var owned *ownedError
+		sc, err := s.purgeScope(ctx, l)
+		if err == nil || errors.As(err, &owned) || err.Error() != "could not list the databases of lib: SQS-P001 PostgreSQL is not available" ||
+			sc.blockers != nil || sc.orphans != nil {
+			t.Fatalf("previous state %q: %+v %v", prev, sc, err)
+		}
+		if got := s.PurgeBlockers(ctx, l); got != nil {
+			t.Fatalf("blockers shown after a failed lookup: %+v", got)
+		}
 	}
 }

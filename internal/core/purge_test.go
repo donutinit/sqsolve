@@ -6,7 +6,10 @@ package core_test
 // journals or drops anything, goes on when the purge of expired items already
 // dropped and forgot its previous state, and records that previous state in
 // its journal, so a purge cut before dropping it leaves the library in the
-// trash instead of reporting SQS-L046 at every start (docs 11 §7.8).
+// trash instead of reporting SQS-L046 at every start (docs 11 §7.8). It drops
+// the orphan previous states of the library with a backup of each one; the
+// purge of expired items does not queue a purge that other databases stop,
+// and says so once (K-12 of 1.2.6).
 
 import (
 	"errors"
@@ -18,7 +21,9 @@ import (
 
 	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/core"
+	"github.com/donutinit/sqsolve/internal/events"
 	"github.com/donutinit/sqsolve/internal/jobs"
+	"github.com/donutinit/sqsolve/internal/pg"
 	"github.com/donutinit/sqsolve/internal/store"
 )
 
@@ -49,6 +54,66 @@ func (e *env) trashedWithPrev(slug string) *core.Library {
 		e.t.Fatalf("%s: the previous state %s has no verified backup of its own: %+v %v", slug, l.PrevDB, pb, err)
 	}
 	return l
+}
+
+// stillOwns is the SQS-L046 error of a purge that the databases names of the
+// library role stop.
+func stillOwns(role string, names ...string) string {
+	return "SQS-L046 role " + role + " still owns: " + strings.Join(names, ", ") +
+		"; the purge does not drop them: review each one and drop it or give it another owner before purging"
+}
+
+// invalidNote follows the name of an invalid database in SQS-L046.
+const invalidNote = " (invalid: an interrupted DROP DATABASE left it)"
+
+// invalidate marks name invalid (datconnlimit -2), as an interrupted DROP
+// DATABASE leaves it.
+func (e *env) invalidate(name string) {
+	e.t.Helper()
+	su, err := e.c.Connect(e.ctx, "postgres", e.c.SuperPass, "postgres")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer su.Close(e.ctx)
+	if _, err := su.Exec(e.ctx, `UPDATE pg_database SET datconnlimit = -2 WHERE datname = $1`, name); err != nil {
+		e.t.Fatal(err)
+	}
+	if e.db(name) != nil {
+		e.t.Fatalf("%s is still usable", name)
+	}
+}
+
+// taken reports whether a database, in any state, has that name.
+func (e *env) taken(name string) bool {
+	e.t.Helper()
+	ok, err := e.svc.PG.DatabaseNameTaken(e.ctx, name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return ok
+}
+
+// orphanPrev creates, owned by the role of l, a previous-state database with
+// a table that no row names, as older versions or a cut leave it: closed to
+// connections, with the name of a swap made at t.
+func (e *env) orphanPrev(l *core.Library, t time.Time) string {
+	e.t.Helper()
+	name := pg.PrevDB(l.Slug, t)
+	if err := e.svc.PG.CreateDatabase(e.ctx, name, l.OwnerRole); err != nil {
+		e.t.Fatal(err)
+	}
+	su, err := e.c.Connect(e.ctx, "postgres", e.c.SuperPass, name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if _, err := su.Exec(e.ctx, `CREATE TABLE "SM_Project" (id serial primary key, name text); INSERT INTO "SM_Project"(name) SELECT 'p' || g FROM generate_series(1, 20) g`); err != nil {
+		e.t.Fatal(err)
+	}
+	su.Close(e.ctx)
+	if err := e.svc.PG.SetAllowConnections(e.ctx, name, false); err != nil {
+		e.t.Fatal(err)
+	}
+	return name
 }
 
 // purge queues the purge of l, confirmed as the panel does.
@@ -147,7 +212,7 @@ func TestPurgeChecksTheRoleBeforeAnyDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	j := e.purge(a)
-	exact(j, "SQS-L046 role "+a.OwnerRole+" still owns: pc_owned_extra; review them before purging")
+	exact(j, stillOwns(a.OwnerRole, "pc_owned_extra"))
 	e.keptInTheTrash(a, j)
 	noJournal(j)
 	if e.db(a.PrevDB) == nil {
@@ -158,7 +223,9 @@ func TestPurgeChecksTheRoleBeforeAnyDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(uj, jobs.Succeeded)
-	if got := e.lib(a.ID); got.State != core.StateActive || got.PrevDB != a.PrevDB {
+	// It was deleted while locked after its replacement, so it comes back
+	// locked (ADR 0031).
+	if got := e.lib(a.ID); got.State != core.StateMaintenance || !got.RestoreLocked() || got.PrevDB != a.PrevDB {
 		t.Fatalf("not recovered: state %s, previous state %q", got.State, got.PrevDB)
 	}
 
@@ -187,7 +254,7 @@ func TestPurgeChecksTheRoleBeforeAnyDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	j = e.purge(c)
-	exact(j, "SQS-L046 role "+c.OwnerRole+" still owns: "+c.PrevDB+"; review them before purging")
+	exact(j, stillOwns(c.OwnerRole, c.PrevDB+invalidNote))
 	e.keptInTheTrash(c, j)
 	noJournal(j)
 	// What the administrator does: drop it by hand, then purge again.
@@ -210,14 +277,14 @@ func TestPurgeChecksTheRoleBeforeAnyDrop(t *testing.T) {
 		return nil
 	})
 	j = e.purge(d)
-	exact(j, "SQS-L046 role "+d.OwnerRole+" still owns: pc_late_extra; review them before purging")
+	exact(j, stillOwns(d.OwnerRole, "pc_late_extra"))
 	restore()
 	if exists, _ := e.svc.PG.RoleExists(ctx, d.OwnerRole); e.db(d.TrashDB) != nil || !exists || e.lib(d.ID).State != core.StateTrashed || e.pendingFlag(j.ID) != 0 {
 		t.Fatalf("after SQS-L046 at the role drop: trash kept %v, role kept %v, state %s, pending %d",
 			e.db(d.TrashDB) != nil, exists, e.lib(d.ID).State, e.pendingFlag(j.ID))
 	}
 	j = e.purge(d)
-	exact(j, "SQS-L046 role "+d.OwnerRole+" still owns: pc_late_extra; review them before purging")
+	exact(j, stillOwns(d.OwnerRole, "pc_late_extra"))
 	noJournal(j)
 	if err := e.svc.PG.DropDatabase(ctx, "pc_late_extra"); err != nil {
 		t.Fatal(err)
@@ -405,8 +472,9 @@ func TestAutomaticPurgeIsAudited(t *testing.T) {
 // previous state is still on the server, leaves the library in the trash at
 // the next start instead of reporting SQS-L046 at every start,
 // whether its journal names the previous state or, written up to 1.2.3, only
-// the catalog does. A database of the role that is neither still stops
-// reconciliation with SQS-L046.
+// the catalog does. A database of the role that is neither is reported once
+// with SQS-L046 and leaves the library in the trash (K-12 of 1.2.6: it was
+// reported at every start).
 func TestInterruptedPurgeWithItsPreviousStateOnTheServer(t *testing.T) {
 	e := newEnv(t)
 	ctx := e.ctx
@@ -461,7 +529,9 @@ func TestInterruptedPurgeWithItsPreviousStateOnTheServer(t *testing.T) {
 	}
 
 	// Its trash database is gone and the role owns another database:
-	// reconciliation keeps reporting SQS-L046 until a person drops it.
+	// reconciliation reports SQS-L046 once, with the warning that names that
+	// database, and leaves the library in the trash instead of failing at
+	// every start; the next purge finishes it once a person dealt with it.
 	l := e.trashed("pr_late")
 	if err := e.svc.PG.DropDatabase(ctx, l.TrashDB); err != nil {
 		t.Fatal(err)
@@ -471,21 +541,387 @@ func TestInterruptedPurgeWithItsPreviousStateOnTheServer(t *testing.T) {
 	}
 	e.interruptedJob("JPLATE", core.JobLibraryPurge, l.ID, "drop_roles", fmt.Sprintf(`{"purge_of":%q,"trash_db":%q}`, l.ID, l.TrashDB))
 	notes := e.start()
-	if !strings.Contains(notes, "pr_late: could not finish the interrupted purge: SQS-L046 role pr_late still owns: pr_late_extra; review them before purging") {
-		t.Fatalf("notes:\n%s", notes)
+	if want := "pr_late: the interrupted purge cannot finish: " + stillOwns("pr_late", "pr_late_extra") + ". The library stays in the trash; the next purge finishes it"; !strings.Contains(notes, want) {
+		t.Fatalf("notes lack %q:\n%s", want, notes)
 	}
-	if exists, _ := e.svc.PG.RoleExists(ctx, l.OwnerRole); e.pendingFlag("JPLATE") != 1 || !exists || e.lib(l.ID).State != core.StateTrashed {
+	if exists, _ := e.svc.PG.RoleExists(ctx, l.OwnerRole); e.pendingFlag("JPLATE") != 0 || !exists || e.lib(l.ID).State != core.StateTrashed {
 		t.Fatalf("pending %d, role kept %v, state %s", e.pendingFlag("JPLATE"), exists, e.lib(l.ID).State)
 	}
-	if ev, err := e.svc.Events.Latest(ctx, "library.reconcile_pending", l.ID); err != nil || ev == nil {
-		t.Fatalf("no warning: %v", err)
+	if ev, err := e.svc.Events.Latest(ctx, "library.reconcile_pending", l.ID); err != nil || ev != nil {
+		t.Fatalf("warning %+v %v", ev, err)
 	}
+	if ev, err := e.svc.Events.Latest(ctx, "library.purge_blocked", l.ID); err != nil || ev == nil || ev.Severity != events.Warning ||
+		!strings.Contains(ev.Message, "pr_late_extra") {
+		t.Fatalf("purge_blocked %+v %v", ev, err)
+	}
+	if notes := e.start(); strings.Contains(notes, "pr_late") {
+		t.Fatalf("the next start reports it again:\n%s", notes)
+	}
+	j := e.purge(l)
+	e.failsWith(j, "SQS-L046", stillOwns("pr_late", "pr_late_extra"))
 	if err := e.svc.PG.DropDatabase(ctx, "pr_late_extra"); err != nil {
 		t.Fatal(err)
 	}
-	notes = e.start()
+	j = e.purge(l)
+	e.wait(j, jobs.Succeeded)
 	e.purgedForGood(l, notes)
-	if e.pendingFlag("JPLATE") != 0 {
-		t.Fatalf("still pending:\n%s", notes)
+}
+
+// The purge drops the previous states of the library that no row names
+// (orphans, left by older versions or by a cut) as it drops the one the
+// catalog names: each only with a verified backup of that database itself,
+// taken first, and before the previous state the catalog names. One that
+// cannot be backed up stops the purge with SQS-R055 before any drop: the
+// library stays in the trash with its databases, nothing waits for
+// reconciliation, and the next purge goes on (K-12 of 1.2.6: SQS-L046 at
+// every pass).
+func TestPurgeDropsOrphanPreviousStatesWithTheirOwnBackup(t *testing.T) {
+	e := newEnv(t)
+	ctx := e.ctx
+	l := e.trashedWithPrev("po_orphan")
+	orphan := e.orphanPrev(l, time.Now().Add(-48*time.Hour))
+
+	restore := core.SetFault("backup.count", errors.New("count refused"))
+	defer restore()
+	j := e.purge(l)
+	e.failsWith(j, "SQS-R055", "SQS-R055 "+orphan+" has no verified backup of its own and one could not be taken now (SQS-B011 row count: count refused); it was kept")
+	restore()
+	e.keptInTheTrash(l, j)
+	if e.db(orphan) == nil || e.db(l.PrevDB) == nil {
+		t.Fatalf("dropped after a failed backup: orphan kept %v, previous state kept %v", e.db(orphan) != nil, e.db(l.PrevDB) != nil)
 	}
+
+	j = e.purge(l)
+	done := e.wait(j, jobs.Succeeded)
+	logs := e.jobLogs(done)
+	e.purgedForGood(l, logs)
+	if e.taken(orphan) {
+		t.Fatalf("the orphan %s is still on the server", orphan)
+	}
+	var cover *core.Backup
+	bs, err := e.svc.Backups(ctx, core.BackupFilter{LibraryID: l.ID, Statuses: []string{core.BackupOK}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range bs {
+		if b.SourceDB == orphan {
+			cover = b
+		}
+	}
+	if cover == nil || !cover.Verified() || cover.Kind != core.KindPreRestore {
+		t.Fatalf("no verified backup of %s: %+v", orphan, cover)
+	}
+	for _, want := range []string{"info: Backed up " + orphan + " before deleting it", "info: Deleted " + orphan + ", a previous state nobody was using anymore"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("the purge log lacks %q:\n%s", want, logs)
+		}
+	}
+	steps := strings.Join(e.stepNames(done), ",")
+	if !strings.Contains(steps, "journal,drop_orphan_previous_state,drop_previous_state,drop_database,drop_roles") {
+		t.Fatalf("steps %s", steps)
+	}
+}
+
+// The purge of expired items checks the databases of the role of a library
+// whose time in the trash ended before it queues its purge, without changing
+// anything. While one that the purge does not drop stops it (an orphan
+// previous state left invalid by an interrupted DROP DATABASE, then also a
+// database created by hand), nothing is queued: no failed job and no audit
+// entry at every pass, and one library.purge_blocked warning per change that
+// names them and says what to do; the page of the library lists them. A
+// purge by hand still fails with SQS-L046 and changes nothing. The first
+// pass after the administrator dropped them queues the purge, which
+// succeeds (K-12 of 1.2.6: a failed purge job and its entries at every pass).
+func TestAutomaticPurgeWaitsWhileOtherDatabasesStopIt(t *testing.T) {
+	e := newEnv(t)
+	ctx := e.ctx
+	l := e.trashed("pw_wait")
+	due := store.T(time.Now().Add(-time.Hour))
+	if _, err := e.svc.DB.ExecContext(ctx, `UPDATE libraries SET purge_after = ? WHERE id = ?`, due, l.ID); err != nil {
+		t.Fatal(err)
+	}
+	orphan := e.orphanPrev(l, time.Now().Add(-72*time.Hour))
+	e.invalidate(orphan)
+	pass := func() string {
+		t.Helper()
+		pj, err := e.svc.Jobs.Enqueue(ctx, core.JobPurgeExpired, "", nil, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.jobLogs(e.wait(pj, jobs.Succeeded))
+	}
+	purges := func() []*jobs.Job {
+		t.Helper()
+		list, err := e.svc.Jobs.List(ctx, jobs.Filter{Type: core.JobLibraryPurge, LibraryID: l.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	warnings := func() []events.Event {
+		t.Helper()
+		list, err := e.svc.Events.List(ctx, events.Filter{LibraryID: l.ID, TypePrefix: "library.purge_blocked"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	entries := func() int {
+		t.Helper()
+		list, err := e.svc.Audit.List(ctx, 0, 200, l.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, en := range list {
+			if en.Action == "library.purge" {
+				n++
+			}
+		}
+		return n
+	}
+
+	for i := range 2 {
+		logs := pass()
+		if want := "warn: Not purging pw_wait yet: " + stillOwns(l.OwnerRole, orphan+invalidNote); !strings.Contains(logs, want) {
+			t.Fatalf("pass %d: the log lacks %q:\n%s", i, want, logs)
+		}
+		if len(purges()) != 0 || entries() != 0 {
+			t.Fatalf("pass %d: %d purge jobs, %d audit entries", i, len(purges()), entries())
+		}
+		ws := warnings()
+		if len(ws) != 1 || ws[0].Severity != events.Warning || !strings.Contains(ws[0].Message, orphan+invalidNote) ||
+			!strings.Contains(ws[0].Message, "docs/runbooks/blocked-purge.md") || fmt.Sprint(ws[0].Data["invalid"]) != "["+orphan+"]" {
+			t.Fatalf("pass %d: warnings %+v", i, ws)
+		}
+	}
+	if got := e.svc.PurgeBlockers(ctx, e.lib(l.ID)); !slices.Equal(got, []core.PurgeBlocker{{Name: orphan, Invalid: true}}) {
+		t.Fatalf("blockers shown %+v", got)
+	}
+
+	// Another database: a second warning, which names both.
+	if err := e.svc.PG.CreateDatabase(ctx, "pw_wait_extra", l.OwnerRole); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	ws := warnings()
+	if len(ws) != 2 || fmt.Sprint(ws[0].Data["databases"]) != "["+orphan+" pw_wait_extra]" || len(purges()) != 0 {
+		t.Fatalf("after a change: warnings %+v, %d purge jobs", ws, len(purges()))
+	}
+	pass()
+	if len(warnings()) != 2 {
+		t.Fatal("the same block was reported again")
+	}
+
+	j := e.purge(l)
+	got := e.failsWith(j, "SQS-L046", stillOwns(l.OwnerRole, orphan+invalidNote, "pw_wait_extra"))
+	if got.ErrorDetail != stillOwns(l.OwnerRole, orphan+invalidNote, "pw_wait_extra") {
+		t.Fatalf("detail %q", got.ErrorDetail)
+	}
+	e.keptInTheTrash(l, j)
+
+	// What the administrator does (docs/runbooks/blocked-purge.md).
+	for _, name := range []string{orphan, "pw_wait_extra"} {
+		if err := e.svc.PG.DropDatabase(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if logs := pass(); strings.Contains(logs, "pw_wait") {
+		t.Fatalf("the pass still reports the library:\n%s", logs)
+	}
+	var auto *jobs.Job
+	for _, p := range purges() {
+		if p.ID != j.ID {
+			auto = p
+		}
+	}
+	if auto == nil || auto.CreatedBy != audit.System {
+		t.Fatalf("no purge queued by the pass: %+v", purges())
+	}
+	e.purgedForGood(l, e.jobLogs(e.wait(auto, jobs.Succeeded)))
+	if len(warnings()) != 2 {
+		t.Fatal("a warning after the block was lifted")
+	}
+}
+
+// A purge whose DROP DATABASE was interrupted leaves that database invalid.
+// Reconciliation drops nothing and settles at the first start, leaving the
+// library in the trash, instead of reporting SQS-L046 at every start. The
+// next purge drops an invalid trash database, covered by the verified final
+// backup it checks first; an invalid previous state waits for an
+// administrator, with the warning, and a purge by hand stops with SQS-L046
+// until it is dropped (K-12 of 1.2.6).
+func TestInterruptedPurgeLeavesAnInvalidDatabase(t *testing.T) {
+	e := newEnv(t)
+	ctx := e.ctx
+	settled := func(l *core.Library, job, want string) {
+		t.Helper()
+		notes := e.start()
+		if !strings.Contains(notes, want) || strings.Contains(notes, "SQS-L046") {
+			t.Fatalf("%s: notes lack %q:\n%s", l.Slug, want, notes)
+		}
+		if got := e.lib(l.ID); e.pendingFlag(job) != 0 || got.State != core.StateTrashed || got.TrashDB != l.TrashDB || !e.taken(l.TrashDB) {
+			t.Fatalf("%s: pending %d, state %s, trash %q\n%s", l.Slug, e.pendingFlag(job), got.State, got.TrashDB, notes)
+		}
+		if ev, err := e.svc.Events.Latest(ctx, "library.reconcile_pending", l.ID); err != nil || ev != nil {
+			t.Fatalf("%s: warning %+v %v", l.Slug, ev, err)
+		}
+		if notes := e.start(); strings.Contains(notes, l.Slug) {
+			t.Fatalf("%s: the next start reports it again:\n%s", l.Slug, notes)
+		}
+	}
+
+	// The trash database.
+	a := e.trashed("pv_trash")
+	e.invalidate(a.TrashDB)
+	e.interruptedJob("JPVTRASH", core.JobLibraryPurge, a.ID, "drop_database", fmt.Sprintf(`{"purge_of":%q,"trash_db":%q}`, a.ID, a.TrashDB))
+	settled(a, "JPVTRASH", "pv_trash: the purge stopped while dropping "+a.TrashDB+
+		", which an interrupted DROP DATABASE left invalid; the library stays in the trash and the next purge drops it")
+	if got := e.svc.PurgeBlockers(ctx, e.lib(a.ID)); got != nil {
+		t.Fatalf("an invalid trash database is shown as a blocker: %+v", got)
+	}
+	if ev, err := e.svc.Events.Latest(ctx, "library.purge_blocked", a.ID); err != nil || ev != nil {
+		t.Fatalf("warning %+v %v", ev, err)
+	}
+	j := e.purge(a)
+	e.wait(j, jobs.Succeeded)
+	e.purgedForGood(a, "")
+	if e.taken(a.TrashDB) {
+		t.Fatalf("%s is still on the server", a.TrashDB)
+	}
+
+	// An orphan previous state the journal names.
+	b := e.trashed("pv_orphan")
+	orphan := e.orphanPrev(b, time.Now().Add(-72*time.Hour))
+	e.invalidate(orphan)
+	e.interruptedJob("JPVORPHAN", core.JobLibraryPurge, b.ID, "drop_orphan_previous_state",
+		fmt.Sprintf(`{"purge_of":%q,"trash_db":%q,"orphan_prev":[%q]}`, b.ID, b.TrashDB, orphan))
+	settled(b, "JPVORPHAN", "pv_orphan: the purge stopped while dropping "+orphan+
+		", which an interrupted DROP DATABASE left invalid; the library stays in the trash until an administrator drops it by hand")
+	if ev, err := e.svc.Events.Latest(ctx, "library.purge_blocked", b.ID); err != nil || ev == nil || !strings.Contains(ev.Message, orphan+invalidNote) {
+		t.Fatalf("warning %+v %v", ev, err)
+	}
+	j = e.purge(b)
+	e.failsWith(j, "SQS-L046", stillOwns(b.OwnerRole, orphan+invalidNote))
+	e.keptInTheTrash(b, j)
+	if err := e.svc.PG.DropDatabase(ctx, orphan); err != nil {
+		t.Fatal(err)
+	}
+	j = e.purge(b)
+	e.wait(j, jobs.Succeeded)
+	e.purgedForGood(b, "")
+}
+
+// The expiry of a previous state and the sweep of an orphan previous state
+// each write their audit entry (actor system, target the library) before the
+// drop: accepted, with the database and the verified backup of it that
+// covers it, then ok. Without the accepted entry nothing is dropped: the
+// database stays, the catalog still names it, a library.prev_kept warning
+// says why, and the next pass drops it (K-14 of 1.2.6).
+func TestAutomaticPreviousStateDropsAreAudited(t *testing.T) {
+	e := newEnv(t)
+	ctx := e.ctx
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := e.svc.DB.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l, _ := e.createActive("ap_audit")
+	b := e.firstBackup(l)
+	e.idle()
+	rj, err := e.svc.RestoreReplace(ctx, admin, b.ID, l.Slug, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.wait(rj, jobs.Succeeded)
+	e.idle()
+	l = e.lib(l.ID)
+	prev, cover := l.PrevDB, l.PrevBackupID
+	if prev == "" || cover == "" {
+		t.Fatalf("previous state %q, backup %q", prev, cover)
+	}
+	orphan := e.orphanPrev(l, time.Now().Add(-30*24*time.Hour))
+	due := store.T(time.Now().Add(-time.Hour))
+	exec(`UPDATE libraries SET prev_expires_at = ? WHERE id = ?`, due, l.ID)
+	pass := func() string {
+		t.Helper()
+		pj, err := e.svc.Jobs.Enqueue(ctx, core.JobPurgeExpired, "", nil, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e.jobLogs(e.wait(pj, jobs.Succeeded))
+	}
+	entries := func(action string) []audit.Entry {
+		t.Helper()
+		list, err := e.svc.Audit.List(ctx, 0, 200, l.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []audit.Entry
+		for i := len(list) - 1; i >= 0; i-- {
+			if list[i].Action == action {
+				out = append(out, list[i])
+			}
+		}
+		return out
+	}
+
+	exec(`CREATE TRIGGER prev_entry_down BEFORE INSERT ON audit_log WHEN NEW.action IN ('library.prev_expire', 'library.prev_sweep') BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+	logs := pass()
+	for _, name := range []string{prev, orphan} {
+		if want := "warn: Keeping " + name + ": SQS-X040 the audit log could not be written, so the action was not done: "; !strings.Contains(logs, want) {
+			t.Fatalf("the pass log lacks %q:\n%s", want, logs)
+		}
+		if e.db(name) == nil {
+			t.Fatalf("%s was dropped without its audit entry", name)
+		}
+	}
+	if got := e.lib(l.ID); got.PrevDB != prev || got.PrevBackupID != cover {
+		t.Fatalf("the catalog forgot the previous state: %q %q", got.PrevDB, got.PrevBackupID)
+	}
+	if ev, err := e.svc.Events.Latest(ctx, "library.prev_kept", l.ID); err != nil || ev == nil || !strings.Contains(ev.Message, "SQS-X040") {
+		t.Fatalf("warning %+v %v", ev, err)
+	}
+	if n := len(entries("library.prev_expire")) + len(entries("library.prev_sweep")); n != 0 {
+		t.Fatalf("%d entries", n)
+	}
+	exec(`DROP TRIGGER prev_entry_down`)
+
+	logs = pass()
+	for _, name := range []string{prev, orphan} {
+		if e.taken(name) {
+			t.Fatalf("%s is still on the server:\n%s", name, logs)
+		}
+	}
+	if got := e.lib(l.ID); got.PrevDB != "" {
+		t.Fatalf("the catalog still names %q", got.PrevDB)
+	}
+	check := func(action, name, backupID string, extra map[string]any) {
+		t.Helper()
+		es := entries(action)
+		if len(es) != 2 {
+			t.Fatalf("%s: entries %+v", action, es)
+		}
+		for i, outcome := range []string{audit.Accepted, audit.OK} {
+			en := es[i]
+			if en.Actor != audit.System || en.Outcome != outcome || en.TargetType != "library" || en.TargetID != l.ID ||
+				en.Details["slug"] != l.Slug || en.Details["database"] != name || en.Details["backup_id"] != backupID {
+				t.Fatalf("%s %s entry %+v", action, outcome, en)
+			}
+			for k, v := range extra {
+				if en.Details[k] != v {
+					t.Fatalf("%s %s entry: %s = %v, want %v", action, outcome, k, en.Details[k], v)
+				}
+			}
+		}
+	}
+	check("library.prev_expire", prev, cover, map[string]any{"expired_at": due})
+	sweep := entries("library.prev_sweep")
+	id, _ := sweep[len(sweep)-1].Details["backup_id"].(string)
+	ob, err := e.svc.Backup(ctx, id)
+	if err != nil || ob.SourceDB != orphan || !ob.Verified() {
+		t.Fatalf("the backup that covers %s: %+v %v", orphan, ob, err)
+	}
+	check("library.prev_sweep", orphan, id, nil)
 }

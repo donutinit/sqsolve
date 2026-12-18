@@ -111,9 +111,17 @@
     var pct = job.querySelector("[data-job-pct]");
     var step = job.querySelector("[data-job-step]");
     var log = document.querySelector("[data-job-log]");
+    var was = job.getAttribute("data-job-state");
     var es = new EventSource("/jobs/" + id + "/events");
     es.addEventListener("state", function (ev) {
       var u = JSON.parse(ev.data);
+      // A queued job that starts: draw the page again, so its actions
+      // match (most types can be cancelled only while queued).
+      if (was === "queued" && u.state && u.state !== "queued") {
+        es.close();
+        location.reload();
+        return;
+      }
       if (bar) bar.value = u.progress || 0;
       if (pct) pct.textContent = (u.progress || 0) + " %";
       if (step && u.step) step.textContent = stepNames[u.step] || u.step.replace(/_/g, " ");

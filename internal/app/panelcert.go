@@ -16,18 +16,25 @@ import (
 	"github.com/donutinit/sqsolve/internal/audit"
 	"github.com/donutinit/sqsolve/internal/fsx"
 	"github.com/donutinit/sqsolve/internal/pgconf"
+	"github.com/donutinit/sqsolve/internal/secrets"
 )
 
 // Panel certificate. sqsolve generates a self-signed one (subject and
 // organization "sqsolve", two years) and renews it when fewer than 30 days
 // remain, at startup and in the daily certificate check. A certificate
 // uploaded by the administrator is never replaced. Key and certificate are
-// always written as a pair (fsx.WritePair).
+// always written as a pair (fsx.WritePair). The key is a secret: like the
+// master key, it may be read by its owner only (secrets.CheckFile), checked
+// before it is read and after it is written.
 
 const (
 	panelCertValidity    = 2 * 365 * 24 * time.Hour
 	panelCertRenewBefore = 30 * 24 * time.Hour
 )
+
+// writePair is fsx.WritePair; tests replace it to simulate a volume that does
+// not keep the mode it is asked for.
+var writePair = fsx.WritePair
 
 // selfGenerated reports whether c is the certificate sqsolve generates for
 // the panel: self-signed with subject and organization "sqsolve".
@@ -55,7 +62,12 @@ func (a *App) generatePanelCert() (tls.Certificate, error) {
 	if err := os.MkdirAll(filepath.Dir(crt), 0o700); err != nil {
 		return tls.Certificate{}, err
 	}
-	if err := fsx.WritePair(key, kp, 0o600, crt, cp, 0o644); err != nil {
+	if err := writePair(key, kp, 0o600, crt, cp, 0o644); err != nil {
+		return tls.Certificate{}, err
+	}
+	// A volume that does not keep the mode is caught here, not at the next
+	// start.
+	if err := secrets.CheckFile(key); err != nil {
 		return tls.Certificate{}, err
 	}
 	return tls.X509KeyPair(cp, kp)
@@ -69,6 +81,11 @@ func (a *App) generatePanelCert() (tls.Certificate, error) {
 func (a *App) LoadPanelCert() error {
 	crt, key := panelCertPath(a.Cfg), panelKeyPath(a.Cfg)
 	if _, err := fsx.RecoverPair(key, crt); err != nil {
+		return fmt.Errorf("SQS-C020 panel certificate: %w", err)
+	}
+	// A key others can read is refused, as the master key is: nothing is
+	// replaced, the mode is to fix (sqsolve-init sets it back to 0600).
+	if err := secrets.CheckFile(key); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("SQS-C020 panel certificate: %w", err)
 	}
 	cb, cerr := os.ReadFile(crt)
@@ -131,8 +148,12 @@ func (a *App) InstallPanelCert(certPEM, keyPEM []byte) error {
 	if err != nil {
 		return fmt.Errorf("SQS-C021 the certificate and the key do not match: %w", err)
 	}
-	if err := fsx.WritePair(panelKeyPath(a.Cfg), keyPEM, 0o600, panelCertPath(a.Cfg), certPEM, 0o644); err != nil {
+	if err := writePair(panelKeyPath(a.Cfg), keyPEM, 0o600, panelCertPath(a.Cfg), certPEM, 0o644); err != nil {
 		return err
+	}
+	if err := secrets.CheckFile(panelKeyPath(a.Cfg)); err != nil {
+		return fmt.Errorf("SQS-C101 the certificate was saved but is not in use, because its key can be read by others: %w; "+
+			"fix the permissions of the volume (docs/12-deployment.md, \"Permissions and ACLs\") and restart sqsolve", err)
 	}
 	a.cert.Store(&pair)
 	return nil
