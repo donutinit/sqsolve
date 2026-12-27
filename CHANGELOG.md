@@ -5,6 +5,28 @@ from here (`.github/workflows/release.yml`).
 
 ## [Unreleased]
 
+## [1.3.2] 2026-12-27
+
+Two fixes: the second factor can no longer be guessed without a wait, and long names of the
+experimental exports are always valid text.
+
+- Limit on wrong second factor codes. The wait after 5 wrong codes (`SQS-A003`) shared its count
+  with the password, and a right password sets that count back to zero: whoever already knew the
+  password of an account could sign in again after every 4 wrong codes and go on guessing without
+  ever waiting. Wrong codes now have a count of their own for each account, which only a right
+  code clears. Accounts without a second factor, open sessions and API tokens see no change.
+- Names of the experimental exports. A project, album or still name longer than 120 bytes was cut
+  by bytes, so one with accents or in Japanese could end in half a character, which is not valid
+  UTF-8 in the name of the download or in the names inside an album ZIP. The cut now falls
+  between characters.
+
+**Upgrade**. With the `1` tag, `docker compose pull` and `docker compose up -d` (TrueNAS: Update).
+No catalog migration and nothing to configure, and the PostgreSQL image is the same as in 1.3.0
+and 1.3.1 (`postgres:18.7-trixie`). Coming from 1.3.0 or earlier, read the upgrade notes of 1.3.1
+too.
+
+**Rollback**. Image `1.3.1`; there is no schema change.
+
 ## [1.3.1] 2026-12-18
 
 Activity-based backups: a change is never taken for "no changes" after a crash of PostgreSQL, and
