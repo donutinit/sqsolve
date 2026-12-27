@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ExportInfo describes a finished export.
@@ -436,7 +437,12 @@ func SafeName(s, fallback string) string {
 		return fallback
 	}
 	if len(out) > 120 {
-		out = out[:120]
+		// Cut at a character boundary: half a character is not valid UTF-8.
+		cut := 120
+		for !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		out = out[:cut]
 	}
 	return out
 }

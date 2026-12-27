@@ -85,6 +85,11 @@ func TestNames(t *testing.T) {
 	if got := SafeName(strings.Repeat("é", 100), "x"); len(got) != 120 {
 		t.Errorf("long name = %d bytes", len(got))
 	}
+	// The cut never leaves half a character, which is not valid UTF-8 in the
+	// download header or in the names of a ZIP.
+	if got := SafeName("a"+strings.Repeat("é", 100), "x"); got != "a"+strings.Repeat("é", 59) {
+		t.Errorf("SafeName cut in the middle of a character: %q", got)
+	}
 	if got := StillFileName("1.1", "4f0ccc3c-e806-4fa0-9742-5f10131c7b61"); got != "1.1-4f0ccc3c.drx" {
 		t.Errorf("StillFileName = %q", got)
 	}
