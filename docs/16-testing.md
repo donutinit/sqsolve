@@ -51,7 +51,7 @@ The package tree is in `05-architecture.md` §4.
 - `internal/secrets`: encrypt and decrypt, rejection with changed additional data, with another
   key and with a tampered value.
 - `internal/auth` TOTP: RFC 6238 vectors; a code is accepted once, also by two sessions at the
-  same time.
+  same time; wrong codes are limited across logins.
 - `internal/audit`: valid chain, tampering detected at any position; an entry written in the
   transaction of its change, or before a change outside SQLite, and nothing done without it.
 - `internal/pgconf`: `pg_hba.conf` generated for combinations of libraries, credentials and CIDRs;

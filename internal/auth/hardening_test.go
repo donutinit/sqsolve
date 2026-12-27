@@ -227,6 +227,60 @@ func TestLockoutIsTemporary(t *testing.T) {
 	}
 }
 
+// A right password starts the password count from zero but not the count of
+// wrong second factor codes: otherwise whoever knows the password gets four
+// codes per login, without a wait, for as long as they like.
+func TestSecondFactorGuessesAreLimitedAcrossLogins(t *testing.T) {
+	ctx := context.Background()
+	s := newService(t)
+	fakeArgon(t, 0)
+	now := time.Now()
+	secret := enrolledTOTP(t, s, now)
+	const pass = "reference monitor 709"
+
+	var checked int
+	var locked ErrLocked
+	for login := 0; login < 5 && locked.Until.IsZero(); login++ {
+		// Each login from its own address: the count is the account's.
+		_, p, mfa, err := s.Login(ctx, "ana", pass, fmt.Sprintf("10.0.4.%d", login), "")
+		if err != nil || !mfa {
+			t.Fatalf("login %d: mfa %v, err %v", login, mfa, err)
+		}
+		for i := 0; i < 4; i++ {
+			err := s.VerifySecondFactor(ctx, p, "wrong")
+			if errors.As(err, &locked) {
+				break
+			}
+			if !errors.Is(err, ErrBadCode) {
+				t.Fatalf("wrong code: %v", err)
+			}
+			checked++
+		}
+	}
+	if checked != 5 || !strings.HasPrefix(locked.Error(), "SQS-A003 too many attempts; wait ") {
+		t.Fatalf("%d wrong codes checked before the wait, want 5 (%v)", checked, locked)
+	}
+
+	// An anonymous caller cannot add to that count through the login form.
+	for i := 0; i < 5; i++ {
+		s.Login(ctx, "code:ana", "whatever", fmt.Sprintf("10.0.5.%d", i), "")
+	}
+
+	// After the wait the right code enters, and it clears the count.
+	now = locked.Until.Add(totpPeriod * time.Second)
+	s.Now = func() time.Time { return now }
+	code, _ := TOTPCode(secret, Counter(now))
+	for i, c := range []string{code, "wrong", "wrong", "wrong", "wrong"} {
+		_, p, _, err := s.Login(ctx, "ana", pass, "10.0.4.100", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.VerifySecondFactor(ctx, p, c); i == 0 && err != nil || i > 0 && !errors.Is(err, ErrBadCode) {
+			t.Fatalf("code %d after the wait: %v", i, err)
+		}
+	}
+}
+
 func TestHashingBusyIsCoded(t *testing.T) {
 	ctx := context.Background()
 	s := newService(t)

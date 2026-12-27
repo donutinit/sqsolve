@@ -31,7 +31,7 @@ services (optional egress), containers and host (volumes).
 
 | ID | Threat | Controls |
 |---|---|---|
-| T-01 | Brute force against the panel | Argon2id, at most 4 at once (section 4); per-IP and per-account limit (5 attempts, then exponential wait up to 15 min), counted before the password is hashed so parallel attempts are counted too; after 10 consecutive wrong passwords the account is locked for 15 minutes (`SQS-A004`): password logins are refused while open sessions and API tokens keep working, and `sqsolve admin unlock` lifts it sooner (ADR 0025, amending ADR 0021); optional TOTP, mandatory for administrators when the global option is on; events `auth.login_failed_burst` and `auth.locked` |
+| T-01 | Brute force against the panel | Argon2id, at most 4 at once (section 4); per-IP and per-account limit (5 attempts, then exponential wait up to 15 min), counted before the password is hashed so parallel attempts are counted too; wrong second factor codes also have a per-account limit of their own, which a right password does not clear; after 10 consecutive wrong passwords the account is locked for 15 minutes (`SQS-A004`): password logins are refused while open sessions and API tokens keep working, and `sqsolve admin unlock` lifts it sooner (ADR 0025, amending ADR 0021); optional TOTP, mandatory for administrators when the global option is on; events `auth.login_failed_burst` and `auth.locked` |
 | T-02 | Brute force against PostgreSQL | 140-bit passwords; SCRAM; network rules; `log_connections` in the PostgreSQL log. sqsolve does not read that log and raises no event for repeated failed connections |
 | T-03 | Session theft | `Secure`, `HttpOnly`, `SameSite=Strict` cookies; 256-bit session token stored as a hash; expiry after 30 days without use and 180 days in total (ADR 0021); changing the password closes the user's other sessions; logout on all devices from Account |
 | T-04 | CSRF | `SameSite=Strict` cookies. Every panel form carries a synchronizer token in its `csrf` field: an HMAC-SHA256 of the session token under a key derived from the master key, compared in constant time. In `multipart` forms it must be the first part and is checked before the upload is read. The API with a session cookie needs the same token in the `X-CSRF-Token` header for every method except `GET` and `HEAD`; bearer tokens carry no cookie and need none. Before signing in (login and setup forms), a double-submit token: a random `sqsolve_pre` cookie that must match the `csrf` field |
@@ -75,7 +75,10 @@ services (optional egress), containers and host (volumes).
 - TOTP RFC 6238 (SHA-1, 6 digits, 30 s, one-step tolerance), with 10 single-use recovery codes
   stored as hashes. A code is accepted once: one conditional update moves the account's last
   used time step past it, so two sessions presenting the same code at once cannot both pass, and
-  a code whose step cannot be recorded is refused. Administrators: when "Second factor required for administrators" is on, an
+  a code whose step cannot be recorded is refused. Wrong codes are limited like passwords
+  (`SQS-A003`: 5 attempts, then an exponential wait up to 15 minutes), and the account's count
+  of them is cleared only by a right code: signing in again with the password does not give
+  more attempts. Administrators: when "Second factor required for administrators" is on, an
   administrator without TOTP goes straight to enrollment after the password, and every other
   page except enrollment and sign out sends them back there; the API refuses that browser
   session with 403 `SQS-A051`. While the option is on, nobody can remove an administrator's

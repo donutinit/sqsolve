@@ -354,7 +354,8 @@ func (e ErrLocked) Error() string {
 // unlock` lifts it.
 func (s *Service) Login(ctx context.Context, username, password, ip, ua string) (token string, p *Principal, mfa bool, err error) {
 	now := s.Now()
-	if until := s.limiter.blocked(ip, username, now); !until.IsZero() {
+	keys := loginKeys(ip, username)
+	if until := s.limiter.blocked(keys, now); !until.IsZero() {
 		return "", nil, false, ErrLocked{until}
 	}
 	u, uerr := s.UserByName(ctx, username)
@@ -365,7 +366,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, ua string) 
 		}
 		s.expireLock(ctx, u, now)
 	}
-	until, burst := s.limiter.reserve(ip, username, now)
+	until, burst := s.limiter.reserve(keys, now)
 	if !until.IsZero() {
 		return "", nil, false, ErrLocked{until}
 	}
@@ -388,7 +389,7 @@ func (s *Service) Login(ctx context.Context, username, password, ip, ua string) 
 		}
 		return "", nil, false, ErrBadCredentials
 	}
-	s.limiter.success(ip, username)
+	s.limiter.success(keys)
 	if u.FailedLogins != 0 {
 		s.db.ExecContext(ctx, `UPDATE admin_users SET failed_logins = 0 WHERE id = ?`, u.ID)
 	}
@@ -580,17 +581,20 @@ func (s *Service) checkSecondFactor(ctx context.Context, u *User, code string) e
 }
 
 // VerifySecondFactor completes a pending login. As in Login, the attempt is
-// counted before the code is checked.
+// counted before the code is checked. Wrong codes have a count of their own
+// (codeKeys), which only a right code clears: Login clears its count when the
+// password is right, which gives no right to more codes.
 func (s *Service) VerifySecondFactor(ctx context.Context, p *Principal, code string) error {
 	now := s.Now()
-	if until, _ := s.limiter.reserve(p.IP, p.User.Username, now); !until.IsZero() {
+	keys := codeKeys(p.IP, p.User.Username)
+	if until, _ := s.limiter.reserve(keys, now); !until.IsZero() {
 		return ErrLocked{until}
 	}
 	if err := s.checkSecondFactor(ctx, p.User, code); err != nil {
 		s.audit.BestEffort(ctx, p.Actor(), "auth.totp", "user", p.User.ID, audit.Denied, nil)
 		return err
 	}
-	s.limiter.success(p.IP, p.User.Username)
+	s.limiter.success(keys)
 	s.db.ExecContext(ctx, `UPDATE sessions SET mfa_pending = 0, reauth_at = ? WHERE id_hash = ?`, store.T(now), p.SessionID)
 	s.db.ExecContext(ctx, `UPDATE admin_users SET last_login_at = ? WHERE id = ?`, store.NowT(), p.User.ID)
 	s.audit.BestEffort(ctx, p.Actor(), "auth.login", "user", p.User.ID, audit.OK, map[string]any{"mfa": true})
@@ -800,7 +804,8 @@ func (s *Service) PurgeSessions(ctx context.Context) {
 	s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ? OR last_seen_at < ?`, store.T(now), store.T(now.Add(-SessionIdle)))
 }
 
-// limiter tracks failed logins per IP and per username.
+// limiter tracks failed logins per IP and per username, and wrong second
+// factor codes per username.
 type limiter struct {
 	mu sync.Mutex
 	m  map[string]*attempts
@@ -814,21 +819,28 @@ type attempts struct {
 
 func newLimiter() *limiter { return &limiter{m: map[string]*attempts{}} }
 
-func (l *limiter) keys(ip, user string) []string {
+// loginKeys are the counts of a password attempt.
+func loginKeys(ip, user string) []string {
 	return []string{"ip:" + ip, "user:" + strings.ToLower(user)}
+}
+
+// codeKeys are the counts of a second factor attempt: those of a password
+// attempt and the account's own count of codes.
+func codeKeys(ip, user string) []string {
+	return append(loginKeys(ip, user), "code:"+strings.ToLower(user))
 }
 
 // blocked reports until when the caller must wait (zero if not limited),
 // without counting anything. reserve repeats the check when it counts.
-func (l *limiter) blocked(ip, user string, now time.Time) time.Time {
+func (l *limiter) blocked(keys []string, now time.Time) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.waitLocked(ip, user, now)
+	return l.waitLocked(keys, now)
 }
 
 // waitLocked is blocked with l.mu held.
-func (l *limiter) waitLocked(ip, user string, now time.Time) (until time.Time) {
-	for _, k := range l.keys(ip, user) {
+func (l *limiter) waitLocked(keys []string, now time.Time) (until time.Time) {
+	for _, k := range keys {
 		if a := l.m[k]; a != nil && a.until.After(now) && a.until.After(until) {
 			until = a.until
 		}
@@ -842,10 +854,10 @@ func (l *limiter) waitLocked(ip, user string, now time.Time) (until time.Time) {
 // M2); success clears the count. It returns when the caller may try again
 // (zero if it may go ahead now) and whether this attempt reached the burst
 // threshold.
-func (l *limiter) reserve(ip, user string, now time.Time) (until time.Time, burst bool) {
+func (l *limiter) reserve(keys []string, now time.Time) (until time.Time, burst bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if until = l.waitLocked(ip, user, now); !until.IsZero() {
+	if until = l.waitLocked(keys, now); !until.IsZero() {
 		return until, false
 	}
 	if len(l.m) > 10000 {
@@ -856,7 +868,7 @@ func (l *limiter) reserve(ip, user string, now time.Time) (until time.Time, burs
 			}
 		}
 	}
-	for _, k := range l.keys(ip, user) {
+	for _, k := range keys {
 		a := l.m[k]
 		if a == nil || now.Sub(a.last) > time.Hour {
 			a = &attempts{}
@@ -878,10 +890,10 @@ func (l *limiter) reserve(ip, user string, now time.Time) (until time.Time, burs
 	return time.Time{}, burst
 }
 
-func (l *limiter) success(ip, user string) {
+func (l *limiter) success(keys []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, k := range l.keys(ip, user) {
+	for _, k := range keys {
 		delete(l.m, k)
 	}
 }
